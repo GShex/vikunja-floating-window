@@ -1,0 +1,115 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --widget-font-scale: 1;
+  --widget-date-font-size: 12px;
+  --widget-task-font-size: 11px;
+  --widget-text-color: #ffffff;
+  --widget-text-shadow: 0 1px 3px rgba(0, 0, 0, 0.78);
+  --widget-grid-border: rgba(255, 255, 255, 0.16);
+  --widget-accent: #f4c2d7;
+  --widget-accent-fg: #0f172a;
+  --widget-accent-soft: rgba(244, 194, 215, 0.2);
+  --widget-accent-medium: rgba(244, 194, 215, 0.34);
+  --widget-accent-border: rgba(244, 194, 215, 0.78);
+  --widget-accent-text: #f4c2d7;
+  --widget-rest-bg: #f8fafc;
+  --widget-rest-fg: #1e293b;
+  --widget-work-bg: #fcd34d;
+  --widget-work-fg: #0f172a;
+  --widget-bg-rgba: rgba(13, 20, 16, 0.12);
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent !important;
+  overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+select {
+  user-select: text;
+}
+
+input[type='range'],
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--widget-accent);
+}
+
+.widget-shell {
+  width: 100%;
+  height: 100%;
+  color: var(--widget-text-color);
+  text-shadow: var(--widget-text-shadow);
+  font-size: calc(13px * var(--widget-font-scale));
+  border-radius: 10px;
+}
+
+.widget-glass-popover {
+  background: rgba(22, 26, 31, 0.96);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  color: #f8fafc;
+  text-shadow: none;
+}
+
+.no-text-shadow {
+  text-shadow: none;
+}
+
+.widget-task-text {
+  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+}
+
+.accent-solid-btn {
+  background-color: var(--widget-accent);
+  color: var(--widget-accent-fg);
+  text-shadow: none;
+}
+
+.accent-solid-btn:hover {
+  filter: brightness(1.06);
+}
+
+.accent-soft-active {
+  background-color: var(--widget-accent-soft);
+  border-color: var(--widget-accent-border);
+  color: #ffffff;
+}
+
+.accent-text {
+  color: var(--widget-accent-text);
+}
+
+.widget-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.widget-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.widget-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+}
+
+.widget-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.42);
+}

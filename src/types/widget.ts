@@ -1,0 +1,334 @@
+export type ViewMode = 'month' | 'week' | 'today';
+export type BackdropEffect = 'transparent' | 'acrylic';
+export type WeatherProviderId = 'nmc' | 'itboy' | 'meizu' | 'open_meteo';
+
+export interface WidgetThemeConfig {
+  backdrop: BackdropEffect;
+  tintColor: string;
+  tintOpacity: number;
+  textColor: string;
+  textShadow: boolean;
+  gridLineOpacity: number;
+  accentColor: string;
+  taskBarOpacity: number;
+  fontScale: number;
+  blurIntensity: number;
+  dateFontSize: number;
+  taskFontSize: number;
+  defaultTaskColor: string;
+  restBadgeColor: string;
+  workBadgeColor: string;
+  taskTextOpacity: number;
+  taskTextColor: string;
+}
+
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WidgetInstanceConfig {
+  id: string;
+  viewMode: ViewMode;
+  bounds: WindowBounds;
+  pinnedToDesktop: boolean;
+  selectedProjectIds: number[] | 'ALL';
+  defaultCreateProjectId: number | null;
+  showCompleted: boolean;
+  showChineseCalendar: boolean;
+  showWeather?: boolean;
+  useGlobalTheme: boolean;
+  customTheme?: Partial<WidgetThemeConfig> | null;
+  visible: boolean;
+  edgeHideEnabled?: boolean;
+}
+
+export interface CustomThemePreset {
+  id: string;
+  name: string;
+  theme: WidgetThemeConfig;
+}
+
+export interface WeatherConfig {
+  enabled: boolean;
+  provider?: WeatherProviderId;
+  autoLocate: boolean;
+  stationCode: string;
+  provinceCode: string;
+  cityName: string;
+}
+
+export const DEFAULT_WEATHER_CONFIG: WeatherConfig = {
+  enabled: true,
+  provider: 'nmc',
+  autoLocate: true,
+  stationCode: '',
+  provinceCode: '',
+  cityName: '',
+};
+
+export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
+
+export interface DockStatePayload {
+  widgetId: string;
+  edge: DockEdge | null;
+  collapsed: boolean;
+}
+
+export interface GeneralConfig {
+  edgeHideEnabled: boolean;
+  edgePeekWidth: number;
+  edgeHideDelayMs: number;
+  magneticSnapEnabled: boolean;
+  magneticSnapThreshold: number;
+  magneticSnapGap: number;
+  defaultDueTime: string;
+  defaultPriority: number;
+  createTriggerMode: 'click_selected' | 'double_click';
+}
+
+export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
+  edgeHideEnabled: true,
+  edgePeekWidth: 6,
+  edgeHideDelayMs: 320,
+  magneticSnapEnabled: true,
+  magneticSnapThreshold: 14,
+  magneticSnapGap: 6,
+  defaultDueTime: '',
+  defaultPriority: 0,
+  createTriggerMode: 'click_selected',
+};
+
+export interface PersistedLayoutState {
+  globalTheme: WidgetThemeConfig;
+  widgets: WidgetInstanceConfig[];
+  customPresets?: CustomThemePreset[];
+  defaultReminderOffsets?: number[];
+  editorWidth?: number;
+  editorHeight?: number;
+  editorTitleWrap?: boolean;
+  weatherConfig?: WeatherConfig;
+  generalConfig?: GeneralConfig;
+}
+
+export const DEFAULT_THEME: WidgetThemeConfig = {
+  backdrop: 'transparent',
+  tintColor: '#0d1410',
+  tintOpacity: 12,
+  textColor: '#FFFFFF',
+  textShadow: true,
+  gridLineOpacity: 16,
+  accentColor: '#F4C2D7',
+  taskBarOpacity: 78,
+  fontScale: 100,
+  blurIntensity: 0,
+  dateFontSize: 12,
+  taskFontSize: 11,
+  defaultTaskColor: '#F4C2D7',
+  restBadgeColor: '#F8FAFC',
+  workBadgeColor: '#FCD34D',
+  taskTextOpacity: 100,
+  taskTextColor: '',
+};
+
+export interface ThemePreset {
+  id: string;
+  name: string;
+  description: string;
+  theme: WidgetThemeConfig;
+}
+
+export const THEME_PRESETS: ThemePreset[] = [
+  {
+    id: 'bamboo-minimal',
+    name: '竹林极简',
+    description: '透明 · 12% 底色 · 柔粉',
+    theme: {
+      ...DEFAULT_THEME,
+      backdrop: 'transparent',
+      tintColor: '#0d1410',
+      tintOpacity: 12,
+      textColor: '#FFFFFF',
+      textShadow: true,
+      gridLineOpacity: 16,
+      accentColor: '#F4C2D7',
+      defaultTaskColor: '#F4C2D7',
+      taskBarOpacity: 78,
+      blurIntensity: 0,
+    },
+  },
+  {
+    id: 'pure-sticker',
+    name: '无界纯透贴纸',
+    description: '全透明 · 0% 底色 · 冰蓝',
+    theme: {
+      ...DEFAULT_THEME,
+      backdrop: 'transparent',
+      tintColor: '#000000',
+      tintOpacity: 0,
+      textColor: '#FFFFFF',
+      textShadow: true,
+      gridLineOpacity: 18,
+      accentColor: '#7DD3FC',
+      defaultTaskColor: '#A8D8EA',
+      taskBarOpacity: 82,
+      blurIntensity: 0,
+    },
+  },
+  {
+    id: 'soft-gaussian',
+    name: '清透柔焦',
+    description: '半透明 · 32% 模糊 · 薄荷绿',
+    theme: {
+      ...DEFAULT_THEME,
+      backdrop: 'transparent',
+      tintColor: '#0f172a',
+      tintOpacity: 22,
+      textColor: '#F8FAFC',
+      textShadow: true,
+      gridLineOpacity: 15,
+      accentColor: '#6EE7B7',
+      defaultTaskColor: '#B8E0D2',
+      taskBarOpacity: 80,
+      blurIntensity: 32,
+    },
+  },
+  {
+    id: 'dark-acrylic',
+    name: '深邃暗夜亚克力',
+    description: '亚克力 · 深色磨砂 · 冰川蓝',
+    theme: {
+      ...DEFAULT_THEME,
+      backdrop: 'acrylic',
+      tintColor: '#141418',
+      tintOpacity: 48,
+      textColor: '#F8FAFC',
+      textShadow: true,
+      gridLineOpacity: 14,
+      accentColor: '#93C5FD',
+      defaultTaskColor: '#93C5FD',
+      taskBarOpacity: 84,
+      blurIntensity: 68,
+    },
+  },
+  {
+    id: 'frost-light',
+    name: '晨雾霜白亚克力',
+    description: '亚克力 · 浅色磨砂 · 玫粉',
+    theme: {
+      ...DEFAULT_THEME,
+      backdrop: 'acrylic',
+      tintColor: '#F5F7FA',
+      tintOpacity: 58,
+      textColor: '#1E293B',
+      textShadow: false,
+      gridLineOpacity: 22,
+      accentColor: '#EC4899',
+      defaultTaskColor: '#F4C2D7',
+      taskBarOpacity: 86,
+      blurIntensity: 72,
+    },
+  },
+  {
+    id: 'amber-sunset',
+    name: '落日琥珀暖阳',
+    description: '半透明 · 24% 模糊 · 琥珀金',
+    theme: {
+      ...DEFAULT_THEME,
+      backdrop: 'transparent',
+      tintColor: '#1c1512',
+      tintOpacity: 32,
+      textColor: '#FFFBEB',
+      textShadow: true,
+      gridLineOpacity: 16,
+      accentColor: '#FBBF24',
+      defaultTaskColor: '#FFD6A5',
+      taskBarOpacity: 80,
+      blurIntensity: 24,
+    },
+  },
+  {
+    id: 'nebula-violet',
+    name: '星云紫境亚克力',
+    description: '亚克力 · 深紫磨砂 · 薰衣草',
+    theme: {
+      ...DEFAULT_THEME,
+      backdrop: 'acrylic',
+      tintColor: '#1a1026',
+      tintOpacity: 44,
+      textColor: '#F5F3FF',
+      textShadow: true,
+      gridLineOpacity: 15,
+      accentColor: '#C4B5FD',
+      defaultTaskColor: '#D8B4F8',
+      taskBarOpacity: 82,
+      blurIntensity: 62,
+    },
+  },
+  {
+    id: 'ink-pine',
+    name: '松烟墨韵',
+    description: '半透明 · 18% 模糊 · 翠绿',
+    theme: {
+      ...DEFAULT_THEME,
+      backdrop: 'transparent',
+      tintColor: '#0c1816',
+      tintOpacity: 36,
+      textColor: '#ECFDF5',
+      textShadow: true,
+      gridLineOpacity: 16,
+      accentColor: '#34D399',
+      defaultTaskColor: '#6EE7B7',
+      taskBarOpacity: 80,
+      blurIntensity: 18,
+    },
+  },
+];
+
+export const ACCENT_SWATCHES: { label: string; hex: string }[] = [
+  { label: '柔粉', hex: '#F4C2D7' },
+  { label: '冰川蓝', hex: '#7DD3FC' },
+  { label: '薄荷绿', hex: '#6EE7B7' },
+  { label: '琥珀金', hex: '#FBBF24' },
+  { label: '薰衣草', hex: '#C4B5FD' },
+  { label: '珊瑚红', hex: '#FDA4AF' },
+  { label: '青柠绿', hex: '#BEF264' },
+  { label: '极简白', hex: '#FFFFFF' },
+];
+
+export function normalizeBackdrop(raw?: string): BackdropEffect {
+  if (raw === 'acrylic' || raw === 'mica') return 'acrylic';
+  return 'transparent';
+}
+
+export function resolveEffectiveTheme(
+  globalTheme: WidgetThemeConfig,
+  widget?: WidgetInstanceConfig | null,
+): WidgetThemeConfig {
+  const merged =
+    !widget || widget.useGlobalTheme || !widget.customTheme
+      ? globalTheme
+      : {
+          ...globalTheme,
+          ...widget.customTheme,
+        };
+  const backdrop = normalizeBackdrop(merged.backdrop);
+  const fallbackBlur =
+    merged.blurIntensity ?? (backdrop === 'acrylic' ? 65 : 0);
+  return {
+    ...DEFAULT_THEME,
+    ...merged,
+    backdrop,
+    blurIntensity: fallbackBlur,
+    dateFontSize: merged.dateFontSize || DEFAULT_THEME.dateFontSize,
+    taskFontSize: merged.taskFontSize || DEFAULT_THEME.taskFontSize,
+    defaultTaskColor:
+      merged.defaultTaskColor || merged.accentColor || DEFAULT_THEME.defaultTaskColor,
+    restBadgeColor: merged.restBadgeColor || DEFAULT_THEME.restBadgeColor,
+    workBadgeColor: merged.workBadgeColor || DEFAULT_THEME.workBadgeColor,
+    taskTextOpacity: merged.taskTextOpacity ?? DEFAULT_THEME.taskTextOpacity,
+    taskTextColor: merged.taskTextColor ?? DEFAULT_THEME.taskTextColor,
+  };
+}

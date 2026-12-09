@@ -1,0 +1,1134 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import {
+  DndContext,
+  DragEndEvent,
+  DragOverlay,
+  DragStartEvent,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
+import dayjs from 'dayjs';
+import isoWeek from 'dayjs/plugin/isoWeek';
+import { X } from 'lucide-react';
+import {
+  DEFAULT_GENERAL_CONFIG,
+  DEFAULT_THEME,
+  DEFAULT_WEATHER_CONFIG,
+  DockStatePayload,
+  GeneralConfig,
+  PersistedLayoutState,
+  WeatherConfig,
+  resolveEffectiveTheme,
+  WidgetInstanceConfig,
+  WidgetThemeConfig,
+} from './types/widget';
+import {
+  VIKUNJA_EMPTY_DATE,
+  VikunjaTask,
+  parseVikunjaDate,
+} from './types/vikunja';
+import {
+  initSyncBridge,
+  optimisticCreateTask,
+  optimisticDeleteTask,
+  optimisticUpdateTask,
+  pickDefaultProjectId,
+  showSyncToast,
+  useSyncStore,
+} from './services/syncEngine';
+import { initHolidaySubscriptionBridge } from './services/holidaySubscription';
+import { initWeatherBridge, refreshWeather } from './services/weatherService';
+import {
+  filterTasksForWidget,
+  getTaskFontOpticalStyle,
+  getTaskSpanRange,
+  resolveTaskBarStyle,
+  resolveTaskColor,
+} from './utils/calendarGrid';
+import { AppearanceModal } from './components/modals/AppearanceModal';
+import { AuthModal } from './components/modals/AuthModal';
+import { GeneralSettingsModal } from './components/modals/GeneralSettingsModal';
+import { WidgetHeader } from './components/layout/WidgetHeader';
+import { QuickAddBar } from './components/layout/QuickAddBar';
+import { ProjectFilterPopover } from './components/layout/ProjectFilterPopover';
+import { WallpaperBlurBackdrop } from './components/layout/WallpaperBlurBackdrop';
+import { MonthView } from './components/views/MonthView';
+import { WeekView } from './components/views/WeekView';
+import { TodayView } from './components/views/TodayView';
+import {
+  TaskEditorTarget,
+  TaskPopoverEditor,
+} from './components/editor/TaskPopoverEditor';
+
+dayjs.extend(isoWeek);
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const cleaned = hex.trim().replace('#', '');
+  if (cleaned.length === 6) {
+    return [
+      parseInt(cleaned.slice(0, 2), 16) || 0,
+      parseInt(cleaned.slice(2, 4), 16) || 0,
+      parseInt(cleaned.slice(4, 6), 16) || 0,
+    ];
+  }
+  if (cleaned.length === 3) {
+    return [
+      parseInt(cleaned[0] + cleaned[0], 16) || 0,
+      parseInt(cleaned[1] + cleaned[1], 16) || 0,
+      parseInt(cleaned[2] + cleaned[2], 16) || 0,
+    ];
+  }
+  return [244, 194, 215];
+}
+
+function hexToRgbaString(hex: string, alphaPercent: number): string {
+  const [r, g, b] = parseHexRgb(hex);
+  const a = Math.max(0, Math.min(1, alphaPercent / 100));
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+}
+
+function getQueryParams(): { windowLabel: string; tab: string } {
+  const params = new URLSearchParams(window.location.search);
+  let fallbackLabel = 'widget-month-default';
+  try {
+    fallbackLabel = getCurrentWindow().label || fallbackLabel;
+  } catch {
+    // ignore
+  }
+  return {
+    windowLabel: params.get('windowLabel') || fallbackLabel,
+    tab: params.get('tab') || 'appearance',
+  };
+}
+
+function shiftIsoDateToTargetDay(rawIso: string, targetDateKey: string): string {
+  const parsed = parseVikunjaDate(rawIso);
+  if (!parsed) {
+    return dayjs(`${targetDateKey}T23:59:00`).toISOString();
+  }
+  const orig = dayjs(parsed);
+  const target = dayjs(targetDateKey);
+  return target
+    .hour(orig.hour())
+    .minute(orig.minute())
+    .second(orig.second())
+    .toISOString();
+}
+
+interface SettingsContextPayload {
+  tab: string;
+  targetWidgetId?: string | null;
+}
+
+interface EditorWindowPayload {
+  sourceWidgetId: string;
+  mode: 'create' | 'edit';
+  task?: VikunjaTask | null;
+  initialDateKey?: string | null;
+  initialTitle?: string | null;
+  defaultProjectId: number;
+  anchorRightX: number;
+  anchorLeftX: number;
+  anchorY: number;
+}
+
+interface FilterWindowPayload {
+  sourceWidgetId: string;
+  anchorRightX: number;
+  anchorBottomY: number;
+  anchorTopY: number;
+}
+
+async function computeLogicalAnchor(el: HTMLElement): Promise<{
+  anchorRightX: number;
+  anchorLeftX: number;
+  anchorY: number;
+}> {
+  try {
+    const win = getCurrentWindow();
+    const [pos, scale] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
+    const sf = scale || 1;
+    const winLeft = pos.x / sf;
+    const winTop = pos.y / sf;
+    const rect = el.getBoundingClientRect();
+    return {
+      anchorRightX: winLeft + rect.right,
+      anchorLeftX: winLeft + rect.left,
+      anchorY: winTop + rect.top,
+    };
+  } catch {
+    return { anchorRightX: 460, anchorLeftX: 300, anchorY: 160 };
+  }
+}
+
+export const App: React.FC = () => {
+  const { windowLabel, tab: initialTab } = useMemo(() => getQueryParams(), []);
+  const isSettingsWindow = windowLabel === 'vikunja-settings';
+  const isEditorWindow = windowLabel === 'vikunja-task-editor';
+  const isFilterWindow = windowLabel === 'vikunja-filter-popover';
+
+  const [layout, setLayout] = useState<PersistedLayoutState>({
+    globalTheme: DEFAULT_THEME,
+    widgets: [],
+    editorWidth: 388,
+    editorHeight: 620,
+    editorTitleWrap: true,
+    weatherConfig: DEFAULT_WEATHER_CONFIG,
+    generalConfig: DEFAULT_GENERAL_CONFIG,
+  });
+  const [settingsTab, setSettingsTab] = useState<'appearance' | 'general' | 'auth'>(
+    initialTab === 'auth' ? 'auth' : initialTab === 'general' ? 'general' : 'appearance',
+  );
+  const [settingsTargetWidgetId, setSettingsTargetWidgetId] = useState<string | null>(null);
+  const [filterSourceWidgetId, setFilterSourceWidgetId] = useState<string | null>(null);
+  const [dockState, setDockState] = useState<DockStatePayload>({
+    widgetId: windowLabel,
+    edge: null,
+    collapsed: false,
+  });
+  const [suppressDockTransition, setSuppressDockTransition] = useState(false);
+
+  useEffect(() => {
+    setSuppressDockTransition(true);
+    const timer = window.setTimeout(() => setSuppressDockTransition(false), 260);
+    return () => window.clearTimeout(timer);
+  }, [dockState.collapsed]);
+
+  const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() =>
+    dayjs().format('YYYY-MM-DD'),
+  );
+  const [editorTarget, setEditorTarget] = useState<TaskEditorTarget | null>(null);
+  const [draggingTask, setDraggingTask] = useState<VikunjaTask | null>(null);
+
+  const snapshot = useSyncStore((s) => s.snapshot);
+  const authMeta = useSyncStore((s) => s.authMeta);
+  const toastMessage = useSyncStore((s) => s.toastMessage);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 6 },
+    }),
+  );
+
+  const weatherConfig = useMemo(
+    () => layout.weatherConfig || DEFAULT_WEATHER_CONFIG,
+    [layout.weatherConfig],
+  );
+  const generalConfig = useMemo(
+    () => layout.generalConfig || DEFAULT_GENERAL_CONFIG,
+    [layout.generalConfig],
+  );
+  const editorWidth = layout.editorWidth ?? 388;
+  const editorHeight = layout.editorHeight ?? 620;
+  const editorTitleWrap = layout.editorTitleWrap ?? true;
+
+  useEffect(() => {
+    let cleanupSync: (() => void) | undefined;
+    let cleanupHoliday: (() => void) | undefined;
+    let cleanupWeather: (() => void) | undefined;
+    initSyncBridge(windowLabel)
+      .then((fn) => {
+        cleanupSync = fn;
+        const leader = useSyncStore.getState().isLeader;
+        return Promise.all([
+          initHolidaySubscriptionBridge(leader),
+          initWeatherBridge(leader, layout.weatherConfig || DEFAULT_WEATHER_CONFIG),
+        ]);
+      })
+      .then(([hFn, wFn]) => {
+        cleanupHoliday = hFn;
+        cleanupWeather = wFn;
+      })
+      .catch(console.error);
+
+    invoke<PersistedLayoutState>('get_layout_state')
+      .then((data) => setLayout(data))
+      .catch(console.error);
+
+    if (isSettingsWindow) {
+      invoke<SettingsContextPayload>('get_settings_context')
+        .then((ctx) => {
+          setSettingsTab(
+            ctx.tab === 'auth' ? 'auth' : ctx.tab === 'general' ? 'general' : 'appearance',
+          );
+          setSettingsTargetWidgetId(ctx.targetWidgetId ?? null);
+        })
+        .catch(console.error);
+    }
+
+    if (isEditorWindow) {
+      invoke<EditorWindowPayload | null>('get_editor_context')
+        .then((ctx) => {
+          if (!ctx) return;
+          setEditorTarget({
+            mode: ctx.mode,
+            task: ctx.task || undefined,
+            initialDateKey: ctx.initialDateKey || undefined,
+            initialTitle: ctx.initialTitle || undefined,
+            defaultProjectId: ctx.defaultProjectId,
+            anchorEl: null,
+          });
+        })
+        .catch(console.error);
+    }
+
+    if (isFilterWindow) {
+      invoke<FilterWindowPayload | null>('get_filter_context')
+        .then((ctx) => {
+          if (ctx) setFilterSourceWidgetId(ctx.sourceWidgetId);
+        })
+        .catch(console.error);
+    }
+
+    const unlistenLayout = listen<PersistedLayoutState>('widget:layout-updated', (event) => {
+      setLayout(event.payload);
+    });
+    const unlistenDock = listen<DockStatePayload>('widget:dock-state', (event) => {
+      if (event.payload.widgetId === windowLabel) {
+        setDockState(event.payload);
+      }
+    });
+    const unlistenEditor = listen<EditorWindowPayload>('editor:open-target', (event) => {
+      if (!isEditorWindow) return;
+      const ctx = event.payload;
+      setEditorTarget({
+        mode: ctx.mode,
+        task: ctx.task || undefined,
+        initialDateKey: ctx.initialDateKey || undefined,
+        initialTitle: ctx.initialTitle || undefined,
+        defaultProjectId: ctx.defaultProjectId,
+        anchorEl: null,
+      });
+    });
+    const unlistenFilter = listen<FilterWindowPayload>('filter:open-target', (event) => {
+      if (!isFilterWindow) return;
+      setFilterSourceWidgetId(event.payload.sourceWidgetId);
+    });
+    const unlistenTab = listen<SettingsContextPayload | string>(
+      'settings:switch-tab',
+      (event) => {
+        const normalizeTab = (raw: string) =>
+          raw === 'auth' ? 'auth' : raw === 'general' ? 'general' : 'appearance';
+        if (typeof event.payload === 'string') {
+          setSettingsTab(normalizeTab(event.payload));
+        } else {
+          setSettingsTab(normalizeTab(event.payload.tab));
+          if (event.payload.targetWidgetId !== undefined) {
+            setSettingsTargetWidgetId(event.payload.targetWidgetId ?? null);
+          }
+        }
+      },
+    );
+
+    return () => {
+      cleanupSync?.();
+      cleanupHoliday?.();
+      cleanupWeather?.();
+      unlistenLayout.then((fn) => fn());
+      unlistenDock.then((fn) => fn());
+      unlistenEditor.then((fn) => fn());
+      unlistenFilter.then((fn) => fn());
+      unlistenTab.then((fn) => fn());
+    };
+  }, [isSettingsWindow, isEditorWindow, isFilterWindow, windowLabel]);
+
+  const currentWidget = useMemo(
+    () => layout.widgets.find((w) => w.id === windowLabel) || null,
+    [layout.widgets, windowLabel],
+  );
+
+  const effectiveTheme = useMemo(
+    () => resolveEffectiveTheme(layout.globalTheme, currentWidget),
+    [layout.globalTheme, currentWidget],
+  );
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const scale = (effectiveTheme.fontScale || 100) / 100;
+    root.style.fontSize =
+      isSettingsWindow || isEditorWindow || isFilterWindow
+        ? '16px'
+        : `${(16 * scale).toFixed(2)}px`;
+    root.style.setProperty('--widget-font-scale', String(scale));
+    root.style.setProperty('--widget-date-font-size', `${effectiveTheme.dateFontSize || 12}px`);
+    root.style.setProperty('--widget-task-font-size', `${effectiveTheme.taskFontSize || 11}px`);
+    root.style.setProperty('--widget-text-color', effectiveTheme.textColor);
+    root.style.setProperty(
+      '--widget-text-shadow',
+      effectiveTheme.textShadow ? '0 1px 3px rgba(0,0,0,0.78)' : 'none',
+    );
+    root.style.setProperty(
+      '--widget-grid-border',
+      hexToRgbaString(effectiveTheme.textColor, effectiveTheme.gridLineOpacity),
+    );
+
+    // 休 / 班 标签背景色与自适应对比度文字颜色
+    const restBg = effectiveTheme.restBadgeColor || '#F8FAFC';
+    const [rr, rg, rb] = parseHexRgb(restBg);
+    const restLuma = 0.2126 * rr + 0.7152 * rg + 0.0722 * rb;
+    root.style.setProperty('--widget-rest-bg', restBg);
+    root.style.setProperty('--widget-rest-fg', restLuma > 145 ? '#1e293b' : '#ffffff');
+
+    const workBg = effectiveTheme.workBadgeColor || '#FCD34D';
+    const [wr, wg, wb] = parseHexRgb(workBg);
+    const workLuma = 0.2126 * wr + 0.7152 * wg + 0.0722 * wb;
+    root.style.setProperty('--widget-work-bg', workBg);
+    root.style.setProperty('--widget-work-fg', workLuma > 145 ? '#0f172a' : '#ffffff');
+
+    // 动态计算全局主题强调色派生变量（同步按钮、徽标、节气文字、项目圆点）
+    const accentTheme =
+      isSettingsWindow || isEditorWindow || isFilterWindow ? layout.globalTheme : effectiveTheme;
+    const [ar, ag, ab] = parseHexRgb(accentTheme.accentColor || '#F4C2D7');
+    const luma = 0.2126 * ar + 0.7152 * ag + 0.0722 * ab;
+    root.style.setProperty('--widget-accent', accentTheme.accentColor || '#F4C2D7');
+    root.style.setProperty('--widget-accent-fg', luma > 145 ? '#0f172a' : '#ffffff');
+    root.style.setProperty('--widget-accent-soft', `rgba(${ar}, ${ag}, ${ab}, 0.20)`);
+    root.style.setProperty('--widget-accent-medium', `rgba(${ar}, ${ag}, ${ab}, 0.34)`);
+    root.style.setProperty('--widget-accent-dock', `rgba(${ar}, ${ag}, ${ab}, 0.46)`);
+    root.style.setProperty('--widget-accent-border', `rgba(${ar}, ${ag}, ${ab}, 0.78)`);
+    root.style.setProperty('--widget-accent-text', accentTheme.accentColor || '#F4C2D7');
+
+    const bgRgba =
+      effectiveTheme.backdrop === 'transparent'
+        ? hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity)
+        : hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity * 0.88);
+    root.style.setProperty('--widget-bg-rgba', bgRgba);
+  }, [effectiveTheme, isSettingsWindow, isEditorWindow, isFilterWindow, layout.globalTheme]);
+
+  const filteredTasks = useMemo(() => {
+    if (!currentWidget) return snapshot.tasks;
+    return filterTasksForWidget(
+      snapshot.tasks,
+      currentWidget.selectedProjectIds,
+      currentWidget.showCompleted,
+    );
+  }, [snapshot.tasks, currentWidget]);
+
+  const periodTitle = useMemo(() => {
+    const d = dayjs(anchorDate);
+    if (currentWidget?.viewMode === 'week') {
+      const start = d.startOf('isoWeek');
+      const end = d.endOf('isoWeek');
+      return `${d.format('YYYY年 M月')} · 第${d.isoWeek()}周 (${start.format('MM.DD')} - ${end.format('MM.DD')})`;
+    }
+    if (currentWidget?.viewMode === 'today') {
+      const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+      const now = dayjs();
+      return `今日待办 · ${now.format('M月D日')} ${weekdays[now.day()]}`;
+    }
+    return d.format('YYYY年 M月');
+  }, [anchorDate, currentWidget?.viewMode]);
+
+  const handlePreviewGlobalTheme = (theme: WidgetThemeConfig) => {
+    invoke('preview_global_theme', { theme }).catch(console.error);
+  };
+
+  const handleUpdateGlobalTheme = (theme: WidgetThemeConfig) => {
+    invoke('update_global_theme', { theme }).catch(console.error);
+  };
+
+  const handlePreviewWidget = (next: WidgetInstanceConfig) => {
+    invoke('preview_widget_config', { config: next }).catch(console.error);
+  };
+
+  const handleUpdateWidget = (next: WidgetInstanceConfig) => {
+    invoke('update_widget_config', { config: next }).catch(console.error);
+  };
+
+  const handlePrevPeriod = () => {
+    const d = dayjs(anchorDate);
+    setAnchorDate(
+      (currentWidget?.viewMode === 'week' ? d.subtract(1, 'week') : d.subtract(1, 'month')).toDate(),
+    );
+  };
+
+  const handleNextPeriod = () => {
+    const d = dayjs(anchorDate);
+    setAnchorDate(
+      (currentWidget?.viewMode === 'week' ? d.add(1, 'week') : d.add(1, 'month')).toDate(),
+    );
+  };
+
+  const handleGoToday = () => {
+    const now = new Date();
+    setAnchorDate(now);
+    setSelectedDateKey(dayjs(now).format('YYYY-MM-DD'));
+  };
+
+  const handleQuickCreate = (title: string, projectId: number) => {
+    const targetDay =
+      currentWidget?.viewMode === 'today' ? dayjs().format('YYYY-MM-DD') : selectedDateKey;
+    const dueTime =
+      generalConfig.defaultDueTime && generalConfig.defaultDueTime !== '23:59'
+        ? generalConfig.defaultDueTime
+        : '23:59';
+    const dueIso = dayjs(`${targetDay}T${dueTime}:00`).toISOString();
+    const defaultOffsets = layout.defaultReminderOffsets || [];
+    const reminders = defaultOffsets.map((period) => ({
+      reminder: VIKUNJA_EMPTY_DATE,
+      relative_period: period,
+      relative_to: 'due_date' as const,
+    }));
+    optimisticCreateTask(projectId, {
+      title,
+      due_date: dueIso,
+      reminders,
+      priority: generalConfig.defaultPriority || 0,
+    }).catch(console.error);
+  };
+
+  const handleSaveDefaultReminders = (offsets: number[]) => {
+    invoke('update_default_reminders', { offsets })
+      .then(() => showSyncToast('已更新新建事项默认提醒'))
+      .catch(console.error);
+  };
+
+  const handleUpdateEditorPrefs = (prefs: {
+    editorWidth: number;
+    editorHeight: number;
+    editorTitleWrap: boolean;
+  }) => {
+    setLayout((prev) => ({
+      ...prev,
+      editorWidth: prefs.editorWidth,
+      editorHeight: prefs.editorHeight,
+      editorTitleWrap: prefs.editorTitleWrap,
+    }));
+    invoke('update_editor_preferences', prefs).catch(console.error);
+  };
+
+  const handleUpdateWeatherConfig = (next: WeatherConfig) => {
+    setLayout((prev) => ({ ...prev, weatherConfig: next }));
+    invoke('update_weather_config', { weatherConfig: next })
+      .then(() => {
+        if (next.enabled) {
+          refreshWeather(next, false).catch(() => {});
+        }
+      })
+      .catch(console.error);
+  };
+
+  const handleUpdateGeneralConfig = (next: GeneralConfig) => {
+    setLayout((prev) => ({ ...prev, generalConfig: next }));
+    invoke('update_general_config', { generalConfig: next }).catch(console.error);
+  };
+
+  const handleToggleWidgetEdgeHide = (enabled: boolean) => {
+    if (currentWidget) {
+      handleUpdateWidget({ ...currentWidget, edgeHideEnabled: enabled });
+    }
+    if (enabled && !generalConfig.edgeHideEnabled) {
+      handleUpdateGeneralConfig({ ...generalConfig, edgeHideEnabled: true });
+    }
+    showSyncToast(enabled ? '已开启贴边自动隐藏' : '已关闭贴边自动隐藏');
+  };
+
+  const handleExpandCreate = async (
+    draftTitle: string,
+    projectId: number,
+    anchorEl: HTMLElement,
+  ) => {
+    if (!authMeta.loggedIn) {
+      invoke('open_settings', { tab: 'auth' }).catch(console.error);
+      return;
+    }
+    const targetDate =
+      currentWidget?.viewMode === 'today' ? dayjs().format('YYYY-MM-DD') : selectedDateKey;
+    const anchor = await computeLogicalAnchor(anchorEl);
+    invoke('open_task_editor', {
+      payload: {
+        sourceWidgetId: windowLabel,
+        mode: 'create',
+        task: null,
+        initialDateKey: targetDate,
+        initialTitle: draftTitle,
+        defaultProjectId: projectId,
+        ...anchor,
+      },
+    }).catch(console.error);
+  };
+
+  const handleResizeTaskSpan = (
+    task: VikunjaTask,
+    startDateKey: string,
+    endDateKey: string,
+  ) => {
+    if (startDateKey === endDateKey) {
+      const nextDue = shiftIsoDateToTargetDay(task.due_date, endDateKey);
+      optimisticUpdateTask(task.id, {
+        start_date: VIKUNJA_EMPTY_DATE,
+        end_date: VIKUNJA_EMPTY_DATE,
+        due_date: nextDue,
+      }).catch(console.error);
+      showSyncToast(`已设为单日事项 (${dayjs(endDateKey).format('MM-DD')})`);
+      return;
+    }
+
+    const sDate = parseVikunjaDate(task.start_date);
+    const startIso = sDate
+      ? shiftIsoDateToTargetDay(task.start_date, startDateKey)
+      : dayjs(`${startDateKey}T00:00:00`).toISOString();
+    const endIso = dayjs(`${endDateKey}T23:59:00`).toISOString();
+    const nextDue = shiftIsoDateToTargetDay(task.due_date, endDateKey);
+
+    optimisticUpdateTask(task.id, {
+      start_date: startIso,
+      end_date: endIso,
+      due_date: nextDue,
+    }).catch(console.error);
+    showSyncToast(
+      `已调整日程周期：${dayjs(startDateKey).format('MM.DD')} ~ ${dayjs(endDateKey).format('MM.DD')}`,
+    );
+  };
+
+  const handleToggleDone = (task: VikunjaTask) => {
+    optimisticUpdateTask(task.id, { done: !task.done }).catch(console.error);
+  };
+
+  const handleDeferTomorrow = (task: VikunjaTask) => {
+    const tomorrowKey = dayjs().add(1, 'day').format('YYYY-MM-DD');
+    const nextDue = shiftIsoDateToTargetDay(task.due_date, tomorrowKey);
+    optimisticUpdateTask(task.id, { due_date: nextDue }).catch(console.error);
+    showSyncToast(`已推迟至明天 (${dayjs(tomorrowKey).format('MM-DD')})`);
+  };
+
+  const handleOpenCreateEditor = async (dateKey: string, el: HTMLElement) => {
+    if (!authMeta.loggedIn) {
+      invoke('open_settings', { tab: 'auth' }).catch(console.error);
+      return;
+    }
+    const pid = pickDefaultProjectId(
+      snapshot.projects,
+      currentWidget?.defaultCreateProjectId ?? null,
+    );
+    if (!pid) {
+      showSyncToast('当前账号暂无可用项目，请先在 Vikunja 中创建至少一个项目');
+      return;
+    }
+    setSelectedDateKey(dateKey);
+    const anchor = await computeLogicalAnchor(el);
+    invoke('open_task_editor', {
+      payload: {
+        sourceWidgetId: windowLabel,
+        mode: 'create',
+        task: null,
+        initialDateKey: dateKey,
+        initialTitle: null,
+        defaultProjectId: pid,
+        ...anchor,
+      },
+    }).catch(console.error);
+  };
+
+  const handleOpenEditEditor = async (task: VikunjaTask, el: HTMLElement) => {
+    const anchor = await computeLogicalAnchor(el);
+    invoke('open_task_editor', {
+      payload: {
+        sourceWidgetId: windowLabel,
+        mode: 'edit',
+        task,
+        initialDateKey: null,
+        initialTitle: null,
+        defaultProjectId: task.project_id,
+        ...anchor,
+      },
+    }).catch(console.error);
+  };
+
+  const handleDragStart = (event: DragStartEvent) => {
+    const task = event.active.data.current?.task as VikunjaTask | undefined;
+    if (task) setDraggingTask(task);
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    setDraggingTask(null);
+    const { active, over } = event;
+    if (!over) return;
+    const targetDateKey = over.data.current?.dateKey as string | undefined;
+    const task = active.data.current?.task as VikunjaTask | undefined;
+    if (!targetDateKey || !task) return;
+
+    const span = getTaskSpanRange(task);
+    if (span.isMultiDay && span.startDay && span.endDay) {
+      const deltaDays = dayjs(targetDateKey).startOf('day').diff(span.startDay, 'day');
+      if (deltaDays === 0) return;
+
+      const sDate = parseVikunjaDate(task.start_date);
+      const eDate = parseVikunjaDate(task.end_date);
+      const dDate = parseVikunjaDate(task.due_date);
+
+      const patch: Partial<VikunjaTask> = {};
+      if (sDate) patch.start_date = dayjs(sDate).add(deltaDays, 'day').toISOString();
+      if (eDate) patch.end_date = dayjs(eDate).add(deltaDays, 'day').toISOString();
+      if (dDate) patch.due_date = dayjs(dDate).add(deltaDays, 'day').toISOString();
+
+      optimisticUpdateTask(task.id, patch).catch(console.error);
+      showSyncToast(`已调整跨天日程至 ${dayjs(targetDateKey).format('MM-DD')}`);
+      return;
+    }
+
+    if (span.anchorDay && span.anchorDay.format('YYYY-MM-DD') === targetDateKey) {
+      return;
+    }
+    const nextDue = shiftIsoDateToTargetDay(task.due_date, targetDateKey);
+    optimisticUpdateTask(task.id, { due_date: nextDue }).catch(console.error);
+    showSyncToast(`已改期至 ${dayjs(targetDateKey).format('MM-DD')}`);
+  };
+
+  const settingsTargetWidget = useMemo(() => {
+    if (!isSettingsWindow) return null;
+    if (settingsTargetWidgetId) {
+      return layout.widgets.find((w) => w.id === settingsTargetWidgetId) || null;
+    }
+    return layout.widgets[0] || null;
+  }, [isSettingsWindow, layout.widgets, settingsTargetWidgetId]);
+
+  if (isEditorWindow) {
+    return (
+      <div className="h-full w-full p-0">
+        <TaskPopoverEditor
+          standaloneWindow
+          target={editorTarget}
+          projects={snapshot.projects}
+          labels={snapshot.labels}
+          defaultReminderOffsets={layout.defaultReminderOffsets || []}
+          defaultDueTime={generalConfig.defaultDueTime}
+          defaultPriority={generalConfig.defaultPriority}
+          editorWidth={editorWidth}
+          editorHeight={editorHeight}
+          editorTitleWrap={editorTitleWrap}
+          onUpdateEditorPrefs={handleUpdateEditorPrefs}
+          onSaveDefaultReminders={handleSaveDefaultReminders}
+          onClose={() => {
+            invoke('close_task_editor').catch(console.error);
+          }}
+          onSaveCreate={(pid, payload, labelIds) => {
+            optimisticCreateTask(pid, payload, labelIds).catch(console.error);
+          }}
+          onSaveUpdate={(tid, patch, labelIds) => {
+            optimisticUpdateTask(tid, patch, labelIds).catch(console.error);
+          }}
+          onDelete={(tid) => {
+            optimisticDeleteTask(tid).catch(console.error);
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (isFilterWindow) {
+    const filterTargetWidget =
+      layout.widgets.find((w) => w.id === filterSourceWidgetId) || layout.widgets[0] || null;
+    return (
+      <div className="h-full w-full p-0">
+        {filterTargetWidget && (
+          <ProjectFilterPopover
+            standaloneWindow
+            projects={snapshot.projects}
+            widget={filterTargetWidget}
+            weatherGlobalEnabled={weatherConfig.enabled}
+            onEnsureWeatherFetch={() => {
+              if (!weatherConfig.enabled) {
+                handleUpdateWeatherConfig({ ...weatherConfig, enabled: true });
+              } else {
+                refreshWeather(weatherConfig, false).catch(() => {});
+              }
+            }}
+            onUpdateWidget={handleUpdateWidget}
+            onClose={() => {
+              invoke('close_filter_popover').catch(console.error);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  if (isSettingsWindow) {
+    return (
+      <div className="flex h-full w-full flex-col rounded-xl border border-white/15 bg-slate-950/80 text-slate-100 backdrop-blur-xl">
+        <div
+          onMouseDown={(e) => {
+            if (e.button === 0 && !(e.target as HTMLElement).closest('button')) {
+              getCurrentWindow().startDragging().catch(() => {});
+            }
+          }}
+          className="flex h-10 shrink-0 cursor-move items-center justify-between border-b border-white/10 px-4"
+        >
+          <div className="flex items-center gap-3 text-xs font-medium">
+            <span>
+              {settingsTab === 'appearance'
+                ? '外观设置'
+                : settingsTab === 'general'
+                  ? '常规设置'
+                  : '账号与同步'}
+            </span>
+            <div className="flex rounded-md bg-white/5 p-0.5">
+              <button
+                type="button"
+                onClick={() => setSettingsTab('appearance')}
+                className={`rounded border px-2.5 py-1 text-[11px] transition ${
+                  settingsTab === 'appearance'
+                    ? 'accent-soft-active'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                外观
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsTab('general')}
+                className={`rounded border px-2.5 py-1 text-[11px] transition ${
+                  settingsTab === 'general'
+                    ? 'accent-soft-active'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                常规
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsTab('auth')}
+                className={`rounded border px-2.5 py-1 text-[11px] transition ${
+                  settingsTab === 'auth'
+                    ? 'accent-soft-active'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                账号
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => getCurrentWindow().close()}
+            className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="widget-scroll flex-1 overflow-y-auto p-4">
+          {settingsTab === 'appearance' ? (
+            <AppearanceModal
+              globalTheme={layout.globalTheme}
+              widget={settingsTargetWidget}
+              widgets={layout.widgets}
+              customPresets={layout.customPresets || []}
+              weatherConfig={weatherConfig}
+              onUpdateWeatherConfig={handleUpdateWeatherConfig}
+              onPreviewGlobalTheme={handlePreviewGlobalTheme}
+              onUpdateGlobalTheme={handleUpdateGlobalTheme}
+              onPreviewWidget={handlePreviewWidget}
+              onUpdateWidget={handleUpdateWidget}
+            />
+          ) : settingsTab === 'general' ? (
+            <GeneralSettingsModal
+              generalConfig={generalConfig}
+              defaultReminderOffsets={layout.defaultReminderOffsets || []}
+              editorWidth={editorWidth}
+              editorHeight={editorHeight}
+              editorTitleWrap={editorTitleWrap}
+              onUpdateGeneralConfig={handleUpdateGeneralConfig}
+              onUpdateDefaultReminders={handleSaveDefaultReminders}
+              onUpdateEditorPrefs={handleUpdateEditorPrefs}
+            />
+          ) : (
+            <AuthModal />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const pinned = currentWidget?.pinnedToDesktop ?? true;
+  const viewMode = currentWidget?.viewMode ?? 'month';
+  const widgetShowWeather = weatherConfig.enabled && (currentWidget?.showWeather ?? true);
+
+  type ResizeDirection =
+    | 'East'
+    | 'North'
+    | 'NorthEast'
+    | 'NorthWest'
+    | 'South'
+    | 'SouthEast'
+    | 'SouthWest'
+    | 'West';
+
+  const startResize = (dir: ResizeDirection) => {
+    if (pinned) return;
+    invoke('start_widget_resize', { widgetId: windowLabel, direction: dir }).catch(
+      console.error,
+    );
+  };
+
+  const isCollapsedDock = Boolean(dockState.collapsed && dockState.edge);
+  const noDockAnim = isCollapsedDock || suppressDockTransition;
+  const peekPx = Math.max(4, generalConfig.edgePeekWidth || 6);
+  const arcLongPx = Math.max(10, Math.round(peekPx * 1.8));
+  const collapsedBarStyle: React.CSSProperties | null = isCollapsedDock
+    ? dockState.edge === 'left'
+      ? {
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: `${peekPx}px`,
+          borderTopRightRadius: `${peekPx}px ${arcLongPx}px`,
+          borderBottomRightRadius: `${peekPx}px ${arcLongPx}px`,
+        }
+      : dockState.edge === 'right'
+        ? {
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: `${peekPx}px`,
+            borderTopLeftRadius: `${peekPx}px ${arcLongPx}px`,
+            borderBottomLeftRadius: `${peekPx}px ${arcLongPx}px`,
+          }
+        : dockState.edge === 'top'
+          ? {
+              bottom: 0,
+              left: 0,
+              right: 0,
+              height: `${peekPx}px`,
+              borderBottomLeftRadius: `${arcLongPx}px ${peekPx}px`,
+              borderBottomRightRadius: `${arcLongPx}px ${peekPx}px`,
+            }
+          : {
+              top: 0,
+              left: 0,
+              right: 0,
+              height: `${peekPx}px`,
+              borderTopLeftRadius: `${arcLongPx}px ${peekPx}px`,
+              borderTopRightRadius: `${arcLongPx}px ${peekPx}px`,
+            }
+    : null;
+  const bgTintRgba =
+    effectiveTheme.backdrop === 'transparent'
+      ? hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity)
+      : hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity * 0.88);
+
+  return (
+    <div
+      className={`widget-shell relative flex flex-col px-3.5 py-2.5 ${
+        noDockAnim ? '!transition-none [&_*]:!transition-none' : ''
+      }`}
+      style={{
+        transition: 'none',
+        borderRadius: isCollapsedDock ? '0px' : undefined,
+        boxShadow: isCollapsedDock
+          ? 'none'
+          : !pinned
+            ? 'inset 0 0 0 1.5px var(--widget-accent-border)'
+            : undefined,
+      }}
+    >
+      <div className={isCollapsedDock ? 'invisible pointer-events-none' : ''}>
+        <WallpaperBlurBackdrop
+          backdrop={effectiveTheme.backdrop}
+          tintRgba={bgTintRgba}
+          blurIntensity={effectiveTheme.blurIntensity}
+        />
+      </div>
+
+      {isCollapsedDock && collapsedBarStyle && (
+        <div
+          style={{
+            backgroundColor: 'var(--widget-accent-dock)',
+            ...collapsedBarStyle,
+          }}
+          className="pointer-events-none fixed z-50"
+        />
+      )}
+
+      {!pinned && !isCollapsedDock && (
+        <>
+          <div
+            onMouseDown={() => startResize('North')}
+            className="absolute inset-x-2 top-0 z-30 h-1 cursor-n-resize"
+          />
+          <div
+            onMouseDown={() => startResize('South')}
+            className="absolute inset-x-2 bottom-0 z-30 h-1 cursor-s-resize"
+          />
+          <div
+            onMouseDown={() => startResize('West')}
+            className="absolute inset-y-2 left-0 z-30 w-1 cursor-w-resize"
+          />
+          <div
+            onMouseDown={() => startResize('East')}
+            className="absolute inset-y-2 right-0 z-30 w-1 cursor-e-resize"
+          />
+          <div
+            onMouseDown={() => startResize('NorthWest')}
+            className="absolute left-0 top-0 z-40 h-2.5 w-2.5 cursor-nw-resize"
+          />
+          <div
+            onMouseDown={() => startResize('NorthEast')}
+            className="absolute right-0 top-0 z-40 h-2.5 w-2.5 cursor-ne-resize"
+          />
+          <div
+            onMouseDown={() => startResize('SouthWest')}
+            className="absolute bottom-0 left-0 z-40 h-2.5 w-2.5 cursor-sw-resize"
+          />
+          <div
+            onMouseDown={() => startResize('SouthEast')}
+            style={{ borderColor: 'var(--widget-accent-border)' }}
+            className="absolute bottom-0 right-0 z-40 h-3 w-3 cursor-se-resize rounded-br-[10px] border-b-2 border-r-2"
+          />
+        </>
+      )}
+      <div
+        className={`relative z-10 flex min-h-0 flex-1 flex-col ${
+          isCollapsedDock ? 'invisible pointer-events-none' : ''
+        }`}
+      >
+      <WidgetHeader
+        windowLabel={windowLabel}
+        widget={currentWidget}
+        widgetCount={layout.widgets.length}
+        periodTitle={periodTitle}
+        weatherConfig={weatherConfig}
+        showWeather={widgetShowWeather}
+        globalEdgeHideEnabled={generalConfig.edgeHideEnabled}
+        onToggleWidgetEdgeHide={handleToggleWidgetEdgeHide}
+        onHideWidgetWeather={() => {
+          if (currentWidget) {
+            handleUpdateWidget({ ...currentWidget, showWeather: false });
+          }
+        }}
+        onUpdateWeatherConfig={handleUpdateWeatherConfig}
+        onPrevPeriod={handlePrevPeriod}
+        onNextPeriod={handleNextPeriod}
+        onGoToday={handleGoToday}
+        onUpdateWidget={handleUpdateWidget}
+      />
+
+      <QuickAddBar
+        windowLabel={windowLabel}
+        projects={snapshot.projects}
+        widget={currentWidget}
+        onQuickCreate={handleQuickCreate}
+        onExpandCreate={handleExpandCreate}
+        onUpdateWidget={handleUpdateWidget}
+      />
+
+      {!authMeta.loggedIn && (
+        <div className="mt-1.5 flex shrink-0 items-center justify-between rounded border border-white/20 bg-black/25 px-2.5 py-1 text-[11px]">
+          <span className="opacity-90">尚未连接 Vikunja 服务</span>
+          <button
+            type="button"
+            onClick={() =>
+              invoke('open_settings', { tab: 'auth', targetWidgetId: windowLabel }).catch(
+                console.error,
+              )
+            }
+            className="accent-solid-btn rounded px-2 py-0.5 text-[10.5px] font-semibold"
+          >
+            配置账号 / Token
+          </button>
+        </div>
+      )}
+
+      <DndContext
+        sensors={sensors}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+      >
+        {viewMode === 'month' && (
+          <MonthView
+            anchorMonth={anchorDate}
+            selectedDateKey={selectedDateKey}
+            tasks={filteredTasks}
+            projects={snapshot.projects}
+            theme={effectiveTheme}
+            showChineseCalendar={currentWidget?.showChineseCalendar ?? true}
+            showWeather={widgetShowWeather}
+            createTriggerMode={generalConfig.createTriggerMode}
+            onSelectDate={(dk) => setSelectedDateKey(dk)}
+            onCreateAtDate={handleOpenCreateEditor}
+            onEditTask={handleOpenEditEditor}
+            onToggleDone={handleToggleDone}
+            onResizeTaskSpan={handleResizeTaskSpan}
+          />
+        )}
+
+        {viewMode === 'week' && (
+          <WeekView
+            anchorDate={anchorDate}
+            selectedDateKey={selectedDateKey}
+            tasks={filteredTasks}
+            projects={snapshot.projects}
+            theme={effectiveTheme}
+            showChineseCalendar={currentWidget?.showChineseCalendar ?? true}
+            showWeather={widgetShowWeather}
+            createTriggerMode={generalConfig.createTriggerMode}
+            onSelectDate={(dk) => setSelectedDateKey(dk)}
+            onCreateAtDate={handleOpenCreateEditor}
+            onEditTask={handleOpenEditEditor}
+            onToggleDone={handleToggleDone}
+            onResizeTaskSpan={handleResizeTaskSpan}
+          />
+        )}
+
+        {viewMode === 'today' && (
+          <TodayView
+            tasks={filteredTasks}
+            projects={snapshot.projects}
+            theme={effectiveTheme}
+            onEditTask={handleOpenEditEditor}
+            onToggleDone={handleToggleDone}
+            onDeferTomorrow={handleDeferTomorrow}
+          />
+        )}
+
+        <DragOverlay>
+          {draggingTask && (() => {
+            const dragFontSize = effectiveTheme.taskFontSize || 11;
+            const { bg, textColor, textShadow } = resolveTaskBarStyle(
+              resolveTaskColor(
+                draggingTask,
+                snapshot.projects,
+                effectiveTheme.defaultTaskColor || effectiveTheme.accentColor,
+              ),
+              Math.max(50, effectiveTheme.taskBarOpacity),
+              effectiveTheme.taskTextOpacity,
+              effectiveTheme.taskTextColor,
+              effectiveTheme.tintColor,
+              draggingTask.done,
+            );
+            const optical = getTaskFontOpticalStyle(dragFontSize);
+            return (
+              <div
+                style={{
+                  backgroundColor: bg,
+                  color: textColor,
+                  textShadow,
+                  fontSize: `${dragFontSize}px`,
+                  ...optical,
+                }}
+                className="widget-task-text max-w-[160px] truncate rounded px-2 py-0.5 shadow-lg"
+              >
+                {draggingTask.title}
+              </div>
+            );
+          })()}
+        </DragOverlay>
+      </DndContext>
+
+      {toastMessage && (
+        <div className="widget-glass-popover accent-text pointer-events-none absolute bottom-3 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[11px] font-medium">
+          {toastMessage}
+        </div>
+      )}
+      </div>
+    </div>
+  );
+};
+
+export default App;

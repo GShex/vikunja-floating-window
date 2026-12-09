@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+.env
+.env.*
+src-tauri/target/
+src-tauri/WixTools/
+src-tauri/gen/schemas/
+.DS_Store
+Thumbs.db

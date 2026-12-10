@@ -1,5 +1,6 @@
 import React from 'react';
 import { create } from 'zustand';
+import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { fetch } from '@tauri-apps/plugin-http';
 import dayjs from 'dayjs';
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_WEATHER_CONFIG,
+  PersistedLayoutState,
   WeatherConfig,
   WeatherProviderId,
 } from '../types/widget';
@@ -355,7 +357,15 @@ async function fetchFromNmc(config: WeatherConfig): Promise<WeatherSnapshot> {
   let cityName = config.cityName;
   let province = '';
 
-  if (config.autoLocate || !stationCode) {
+  if (config.autoLocate) {
+    const pos = await fetchNmcPosition();
+    stationCode = pos.code;
+    cityName = pos.city || cityName;
+    province = pos.province;
+  } else if (!stationCode) {
+    if (cityName.trim()) {
+      throw new Error('当前手动城市未提供中央气象台站点编号，切换备用源');
+    }
     const pos = await fetchNmcPosition();
     stationCode = pos.code;
     cityName = pos.city || cityName;
@@ -708,28 +718,50 @@ async function fetchByProvider(
 }
 
 let inFlightWeatherPromise: Promise<WeatherSnapshot | null> | null = null;
+let weatherRequestSeq = 0;
+let liveWeatherConfig: WeatherConfig = DEFAULT_WEATHER_CONFIG;
+
+export function setLiveWeatherConfig(config: WeatherConfig): void {
+  liveWeatherConfig = { ...DEFAULT_WEATHER_CONFIG, ...config };
+}
+
+function sameManualCity(existing: WeatherSnapshot, config: WeatherConfig): boolean {
+  if (config.autoLocate) return true;
+  if (config.stationCode && existing.stationCode && existing.stationCode === config.stationCode) {
+    return true;
+  }
+  const targetCity = config.cityName.trim().replace(/市$/, '');
+  const curCity = existing.cityName.trim().replace(/市$/, '');
+  if (targetCity && curCity) {
+    return targetCity === curCity;
+  }
+  return !config.stationCode && !targetCity;
+}
 
 export async function refreshWeather(
-  config: WeatherConfig = DEFAULT_WEATHER_CONFIG,
+  config: WeatherConfig = liveWeatherConfig,
   force = true,
 ): Promise<WeatherSnapshot | null> {
-  if (!config.enabled) return null;
-  if (inFlightWeatherPromise) return inFlightWeatherPromise;
+  const effectiveConfig: WeatherConfig = { ...DEFAULT_WEATHER_CONFIG, ...config };
+  liveWeatherConfig = effectiveConfig;
 
-  const chosen: WeatherProviderId = config.provider || 'nmc';
+  if (!effectiveConfig.enabled) return null;
+  if (!force && inFlightWeatherPromise) return inFlightWeatherPromise;
+
+  const chosen: WeatherProviderId = effectiveConfig.provider || 'nmc';
   const existing = useWeatherStore.getState().weather;
   if (!force && existing) {
     const ageMs = Date.now() - new Date(existing.updatedAt).getTime();
-    const sameStation =
-      config.autoLocate || !config.stationCode || existing.stationCode === config.stationCode;
+    const sameStation = sameManualCity(existing, effectiveConfig);
     const sameProvider = existing.provider === chosen;
     if (ageMs < 30 * 60 * 1000 && sameStation && sameProvider) {
       return existing;
     }
   }
 
+  const reqSeq = ++weatherRequestSeq;
   useWeatherStore.setState({ loading: true, error: null });
-  inFlightWeatherPromise = (async () => {
+  const runPromise = (async () => {
     try {
       const order: WeatherProviderId[] = Array.from(
         new Set<WeatherProviderId>([chosen, 'nmc', 'itboy', 'meizu', 'open_meteo']),
@@ -739,7 +771,7 @@ export async function refreshWeather(
 
       for (const provider of order) {
         try {
-          snapshot = await fetchByProvider(provider, config);
+          snapshot = await fetchByProvider(provider, effectiveConfig);
           break;
         } catch (err) {
           lastErr = err;
@@ -749,6 +781,11 @@ export async function refreshWeather(
 
       if (!snapshot) {
         throw lastErr instanceof Error ? lastErr : new Error('所有天气源均不可用');
+      }
+
+      // 若期间用户已切换城市/天气源，丢弃过期的旧响应
+      if (reqSeq !== weatherRequestSeq) {
+        return useWeatherStore.getState().weather;
       }
 
       try {
@@ -764,35 +801,65 @@ export async function refreshWeather(
       await emit('widget:weather-updated', snapshot).catch(() => {});
       return snapshot;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '天气获取失败';
-      useWeatherStore.setState({ loading: false, error: msg });
+      if (reqSeq === weatherRequestSeq) {
+        const msg = err instanceof Error ? err.message : '天气获取失败';
+        useWeatherStore.setState({ loading: false, error: msg });
+      }
       return null;
     } finally {
-      inFlightWeatherPromise = null;
+      if (reqSeq === weatherRequestSeq) {
+        inFlightWeatherPromise = null;
+      }
     }
   })();
 
-  return inFlightWeatherPromise;
+  inFlightWeatherPromise = runPromise;
+  return runPromise;
 }
 
 export async function initWeatherBridge(
   isLeader: boolean,
-  config: WeatherConfig,
+  initialConfig?: WeatherConfig,
 ): Promise<() => void> {
-  const unlisten = await listen<WeatherSnapshot>('widget:weather-updated', (event) => {
+  if (initialConfig) {
+    setLiveWeatherConfig(initialConfig);
+  }
+
+  const unlistenWeather = await listen<WeatherSnapshot>('widget:weather-updated', (event) => {
     useWeatherStore.setState({ weather: event.payload, error: null });
   });
 
+  const unlistenLayout = await listen<PersistedLayoutState>('widget:layout-updated', (event) => {
+    if (event.payload?.weatherConfig) {
+      setLiveWeatherConfig(event.payload.weatherConfig);
+    }
+  });
+
+  const fetchLatestConfigAndRefresh = async (force = false) => {
+    try {
+      const persisted = await invoke<PersistedLayoutState>('get_layout_state');
+      if (persisted?.weatherConfig) {
+        setLiveWeatherConfig(persisted.weatherConfig);
+      }
+    } catch {
+      // ignore and use liveWeatherConfig
+    }
+    if (liveWeatherConfig.enabled) {
+      await refreshWeather(liveWeatherConfig, force).catch(() => {});
+    }
+  };
+
   let timer: number | null = null;
-  if (isLeader && config.enabled) {
-    refreshWeather(config, false).catch(() => {});
+  if (isLeader) {
+    await fetchLatestConfigAndRefresh(false);
     timer = window.setInterval(() => {
-      refreshWeather(config, false).catch(() => {});
+      fetchLatestConfigAndRefresh(false).catch(() => {});
     }, 30 * 60 * 1000);
   }
 
   return () => {
-    unlisten();
+    unlistenWeather();
+    unlistenLayout();
     if (timer) window.clearInterval(timer);
   };
 }

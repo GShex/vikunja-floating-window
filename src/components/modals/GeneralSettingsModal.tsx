@@ -421,6 +421,21 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
           </div>
         </div>
 
+        <label className="flex cursor-pointer items-center justify-between rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5">
+          <span className="text-[11px]">顶部输入条默认展开详情</span>
+          <input
+            type="checkbox"
+            checked={Boolean(generalConfig.quickAddOpenDetails)}
+            onChange={(e) =>
+              onUpdateGeneralConfig({
+                ...generalConfig,
+                quickAddOpenDetails: e.target.checked,
+              })
+            }
+            className="h-4 w-4 cursor-pointer"
+          />
+        </label>
+
         <div className="grid grid-cols-2 gap-3 border-t border-white/10 pt-2.5">
           <div>
             <div className="mb-1 flex justify-between text-[11px]">

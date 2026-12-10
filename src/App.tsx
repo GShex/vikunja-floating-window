@@ -41,7 +41,7 @@ import {
   useSyncStore,
 } from './services/syncEngine';
 import { initHolidaySubscriptionBridge } from './services/holidaySubscription';
-import { initWeatherBridge, refreshWeather } from './services/weatherService';
+import { initWeatherBridge, refreshWeather, setLiveWeatherConfig } from './services/weatherService';
 import {
   filterTasksForWidget,
   getTaskFontOpticalStyle,
@@ -179,6 +179,7 @@ export const App: React.FC = () => {
     editorTitleWrap: true,
     weatherConfig: DEFAULT_WEATHER_CONFIG,
     generalConfig: DEFAULT_GENERAL_CONFIG,
+    projectColors: {},
   });
   const [settingsTab, setSettingsTab] = useState<'appearance' | 'general' | 'auth'>(
     initialTab === 'auth' ? 'auth' : initialTab === 'general' ? 'general' : 'appearance',
@@ -199,9 +200,7 @@ export const App: React.FC = () => {
   }, [dockState.collapsed]);
 
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
-  const [selectedDateKey, setSelectedDateKey] = useState<string>(() =>
-    dayjs().format('YYYY-MM-DD'),
-  );
+  const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [editorTarget, setEditorTarget] = useState<TaskEditorTarget | null>(null);
   const [draggingTask, setDraggingTask] = useState<VikunjaTask | null>(null);
 
@@ -223,6 +222,10 @@ export const App: React.FC = () => {
     () => layout.generalConfig || DEFAULT_GENERAL_CONFIG,
     [layout.generalConfig],
   );
+  const projectColors = useMemo(
+    () => layout.projectColors || {},
+    [layout.projectColors],
+  );
   const editorWidth = layout.editorWidth ?? 388;
   const editorHeight = layout.editorHeight ?? 620;
   const editorTitleWrap = layout.editorTitleWrap ?? true;
@@ -237,7 +240,7 @@ export const App: React.FC = () => {
         const leader = useSyncStore.getState().isLeader;
         return Promise.all([
           initHolidaySubscriptionBridge(leader),
-          initWeatherBridge(leader, layout.weatherConfig || DEFAULT_WEATHER_CONFIG),
+          initWeatherBridge(leader),
         ]);
       })
       .then(([hFn, wFn]) => {
@@ -247,7 +250,12 @@ export const App: React.FC = () => {
       .catch(console.error);
 
     invoke<PersistedLayoutState>('get_layout_state')
-      .then((data) => setLayout(data))
+      .then((data) => {
+        setLayout(data);
+        if (data?.weatherConfig) {
+          setLiveWeatherConfig(data.weatherConfig);
+        }
+      })
       .catch(console.error);
 
     if (isSettingsWindow) {
@@ -287,6 +295,9 @@ export const App: React.FC = () => {
 
     const unlistenLayout = listen<PersistedLayoutState>('widget:layout-updated', (event) => {
       setLayout(event.payload);
+      if (event.payload?.weatherConfig) {
+        setLiveWeatherConfig(event.payload.weatherConfig);
+      }
     });
     const unlistenDock = listen<DockStatePayload>('widget:dock-state', (event) => {
       if (event.payload.widgetId === windowLabel) {
@@ -457,12 +468,14 @@ export const App: React.FC = () => {
   const handleGoToday = () => {
     const now = new Date();
     setAnchorDate(now);
-    setSelectedDateKey(dayjs(now).format('YYYY-MM-DD'));
+    setSelectedDateKey(null);
   };
 
   const handleQuickCreate = (title: string, projectId: number) => {
     const targetDay =
-      currentWidget?.viewMode === 'today' ? dayjs().format('YYYY-MM-DD') : selectedDateKey;
+      currentWidget?.viewMode === 'today'
+        ? dayjs().format('YYYY-MM-DD')
+        : selectedDateKey || dayjs().format('YYYY-MM-DD');
     const dueTime =
       generalConfig.defaultDueTime && generalConfig.defaultDueTime !== '23:59'
         ? generalConfig.defaultDueTime
@@ -518,6 +531,11 @@ export const App: React.FC = () => {
     invoke('update_general_config', { generalConfig: next }).catch(console.error);
   };
 
+  const handleUpdateProjectColors = (next: Record<string, string>) => {
+    setLayout((prev) => ({ ...prev, projectColors: next }));
+    invoke('update_project_colors', { projectColors: next }).catch(console.error);
+  };
+
   const handleToggleWidgetEdgeHide = (enabled: boolean) => {
     if (currentWidget) {
       handleUpdateWidget({ ...currentWidget, edgeHideEnabled: enabled });
@@ -525,8 +543,59 @@ export const App: React.FC = () => {
     if (enabled && !generalConfig.edgeHideEnabled) {
       handleUpdateGeneralConfig({ ...generalConfig, edgeHideEnabled: true });
     }
-    showSyncToast(enabled ? '已开启贴边自动隐藏' : '已关闭贴边自动隐藏');
+    if (currentWidget?.snapGroupId) {
+      showSyncToast(enabled ? '已同步开启绑定组贴边自动隐藏' : '已同步关闭绑定组贴边自动隐藏');
+    } else {
+      showSyncToast(enabled ? '已开启贴边自动隐藏' : '已关闭贴边自动隐藏');
+    }
   };
+
+  const isBound = Boolean(currentWidget?.snapGroupId);
+  const hasSnappedNeighbor = useMemo(() => {
+    if (!currentWidget) return false;
+    const gap = generalConfig.magneticSnapGap ?? 6;
+    const tol = Math.max(gap + 14, 18);
+    const a = currentWidget.bounds;
+    const aRight = a.x + a.width;
+    const aBottom = a.y + a.height;
+    return layout.widgets.some((other) => {
+      if (other.id === currentWidget.id || !other.visible) return false;
+      const b = other.bounds;
+      const bRight = b.x + b.width;
+      const bBottom = b.y + b.height;
+      const vOverlap = Math.min(aBottom, bBottom) - Math.max(a.y, b.y);
+      const hOverlap = Math.min(aRight, bRight) - Math.max(a.x, b.x);
+      const horizTouch =
+        (Math.abs(aRight - b.x) <= tol || Math.abs(bRight - a.x) <= tol) && vOverlap >= 24;
+      const vertTouch =
+        (Math.abs(aBottom - b.y) <= tol || Math.abs(bBottom - a.y) <= tol) && hOverlap >= 24;
+      return horizTouch || vertTouch;
+    });
+  }, [currentWidget, layout.widgets, generalConfig.magneticSnapGap]);
+
+  const handleToggleSnapBind = () => {
+    if (!currentWidget) return;
+    if (currentWidget.snapGroupId) {
+      invoke('unbind_widget_group', { widgetId: windowLabel })
+        .then(() => showSyncToast('已解除视图绑定'))
+        .catch((err) => showSyncToast(String(err)));
+    } else {
+      invoke<string[]>('bind_snapped_widgets', { widgetId: windowLabel })
+        .then(() => showSyncToast('已绑定吸附视图，贴边隐藏将同步'))
+        .catch((err) => showSyncToast(String(err)));
+    }
+  };
+
+  useEffect(() => {
+    if (isSettingsWindow || isEditorWindow || isFilterWindow) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && selectedDateKey !== null) {
+        setSelectedDateKey(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isSettingsWindow, isEditorWindow, isFilterWindow, selectedDateKey]);
 
   const handleExpandCreate = async (
     draftTitle: string,
@@ -538,7 +607,9 @@ export const App: React.FC = () => {
       return;
     }
     const targetDate =
-      currentWidget?.viewMode === 'today' ? dayjs().format('YYYY-MM-DD') : selectedDateKey;
+      currentWidget?.viewMode === 'today'
+        ? dayjs().format('YYYY-MM-DD')
+        : selectedDateKey || dayjs().format('YYYY-MM-DD');
     const anchor = await computeLogicalAnchor(anchorEl);
     invoke('open_task_editor', {
       payload: {
@@ -730,8 +801,14 @@ export const App: React.FC = () => {
           <ProjectFilterPopover
             standaloneWindow
             projects={snapshot.projects}
+            projectColors={projectColors}
             widget={filterTargetWidget}
             weatherGlobalEnabled={weatherConfig.enabled}
+            quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
+            onUpdateProjectColors={handleUpdateProjectColors}
+            onToggleQuickAddOpenDetails={(enabled) =>
+              handleUpdateGeneralConfig({ ...generalConfig, quickAddOpenDetails: enabled })
+            }
             onEnsureWeatherFetch={() => {
               if (!weatherConfig.enabled) {
                 handleUpdateWeatherConfig({ ...weatherConfig, enabled: true });
@@ -915,6 +992,14 @@ export const App: React.FC = () => {
 
   return (
     <div
+      onClick={(e) => {
+        if (selectedDateKey !== null) {
+          const target = e.target as HTMLElement | null;
+          if (!target?.closest('[data-date-key]')) {
+            setSelectedDateKey(null);
+          }
+        }
+      }}
       className={`widget-shell relative flex flex-col px-3.5 py-2.5 ${
         noDockAnim ? '!transition-none [&_*]:!transition-none' : ''
       }`}
@@ -996,6 +1081,9 @@ export const App: React.FC = () => {
         weatherConfig={weatherConfig}
         showWeather={widgetShowWeather}
         globalEdgeHideEnabled={generalConfig.edgeHideEnabled}
+        isBound={isBound}
+        hasSnappedNeighbor={hasSnappedNeighbor}
+        onToggleSnapBind={handleToggleSnapBind}
         onToggleWidgetEdgeHide={handleToggleWidgetEdgeHide}
         onHideWidgetWeather={() => {
           if (currentWidget) {
@@ -1012,7 +1100,9 @@ export const App: React.FC = () => {
       <QuickAddBar
         windowLabel={windowLabel}
         projects={snapshot.projects}
+        projectColors={projectColors}
         widget={currentWidget}
+        quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
         onQuickCreate={handleQuickCreate}
         onExpandCreate={handleExpandCreate}
         onUpdateWidget={handleUpdateWidget}
@@ -1046,6 +1136,7 @@ export const App: React.FC = () => {
             selectedDateKey={selectedDateKey}
             tasks={filteredTasks}
             projects={snapshot.projects}
+            projectColors={projectColors}
             theme={effectiveTheme}
             showChineseCalendar={currentWidget?.showChineseCalendar ?? true}
             showWeather={widgetShowWeather}
@@ -1064,6 +1155,7 @@ export const App: React.FC = () => {
             selectedDateKey={selectedDateKey}
             tasks={filteredTasks}
             projects={snapshot.projects}
+            projectColors={projectColors}
             theme={effectiveTheme}
             showChineseCalendar={currentWidget?.showChineseCalendar ?? true}
             showWeather={widgetShowWeather}
@@ -1080,6 +1172,7 @@ export const App: React.FC = () => {
           <TodayView
             tasks={filteredTasks}
             projects={snapshot.projects}
+            projectColors={projectColors}
             theme={effectiveTheme}
             onEditTask={handleOpenEditEditor}
             onToggleDone={handleToggleDone}
@@ -1095,6 +1188,7 @@ export const App: React.FC = () => {
                 draggingTask,
                 snapshot.projects,
                 effectiveTheme.defaultTaskColor || effectiveTheme.accentColor,
+                projectColors,
               ),
               Math.max(50, effectiveTheme.taskBarOpacity),
               effectiveTheme.taskTextOpacity,

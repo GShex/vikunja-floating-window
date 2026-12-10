@@ -14,7 +14,10 @@ use holiday_store::{
     get_holiday_subscription, save_holiday_subscription, HolidayStoreState,
 };
 use snapshot_store::{
-    dispatch_vikunja_mutation, get_vikunja_snapshot, set_vikunja_snapshot, SnapshotStoreState,
+    append_vikunja_label, commit_vikunja_mutation, dispatch_vikunja_mutation,
+    enqueue_vikunja_create, enqueue_vikunja_delete, enqueue_vikunja_update, get_vikunja_snapshot,
+    merge_vikunja_server_snapshot, set_vikunja_snapshot, set_vikunja_sync_status,
+    SnapshotStoreState,
 };
 use wallpaper::{
     get_desktop_wallpaper, get_monitors_layout, get_wallpaper_version, WallpaperCacheState,
@@ -24,16 +27,16 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, RunEvent};
 use window_manager::{
-    begin_interactive_move_resize, close_filter_popover, close_task_editor, close_widget_window,
-    create_new_widget, create_widget_window, delete_custom_theme_preset,
+    begin_interactive_move_resize, bind_snapped_widgets, close_filter_popover, close_task_editor,
+    close_widget_window, create_new_widget, create_widget_window, delete_custom_theme_preset,
     end_interactive_move_resize, get_editor_context, get_filter_context, get_layout_state,
     get_settings_context, get_sync_leader, hide_widget_window, open_settings, open_settings_window,
     open_task_editor, preview_global_theme, preview_widget_config, reset_all_widgets_to_center,
     restore_all_widgets, save_custom_theme_preset, set_all_widgets_pinned, set_widget_popup_state,
     set_window_backdrop, start_widget_drag, start_widget_resize, toggle_all_widgets_visibility,
-    toggle_filter_popover, update_default_reminders, update_editor_preferences,
-    update_general_config, update_global_theme, update_weather_config, update_widget_config,
-    ViewMode, WindowManagerState,
+    toggle_filter_popover, unbind_widget_group, update_default_reminders,
+    update_editor_preferences, update_general_config, update_global_theme, update_project_colors,
+    update_weather_config, update_widget_config, ViewMode, WindowManagerState,
 };
 
 fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -208,6 +211,9 @@ pub fn run() {
             update_editor_preferences,
             update_weather_config,
             update_general_config,
+            update_project_colors,
+            bind_snapped_widgets,
+            unbind_widget_group,
             set_widget_popup_state,
             start_widget_drag,
             start_widget_resize,
@@ -232,6 +238,13 @@ pub fn run() {
             clear_vikunja_credentials,
             get_vikunja_snapshot,
             set_vikunja_snapshot,
+            set_vikunja_sync_status,
+            enqueue_vikunja_create,
+            enqueue_vikunja_update,
+            enqueue_vikunja_delete,
+            commit_vikunja_mutation,
+            merge_vikunja_server_snapshot,
+            append_vikunja_label,
             dispatch_vikunja_mutation,
             get_holiday_subscription,
             save_holiday_subscription,

@@ -43,6 +43,7 @@ export interface WidgetInstanceConfig {
   customTheme?: Partial<WidgetThemeConfig> | null;
   visible: boolean;
   edgeHideEnabled?: boolean;
+  snapGroupId?: string | null;
 }
 
 export interface CustomThemePreset {
@@ -87,6 +88,7 @@ export interface GeneralConfig {
   defaultDueTime: string;
   defaultPriority: number;
   createTriggerMode: 'click_selected' | 'double_click';
+  quickAddOpenDetails?: boolean;
 }
 
 export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
@@ -99,6 +101,7 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   defaultDueTime: '',
   defaultPriority: 0,
   createTriggerMode: 'click_selected',
+  quickAddOpenDetails: false,
 };
 
 export interface PersistedLayoutState {
@@ -111,6 +114,7 @@ export interface PersistedLayoutState {
   editorTitleWrap?: boolean;
   weatherConfig?: WeatherConfig;
   generalConfig?: GeneralConfig;
+  projectColors?: Record<string, string>;
 }
 
 export const DEFAULT_THEME: WidgetThemeConfig = {

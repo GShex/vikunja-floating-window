@@ -2,14 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Maximize2, SlidersHorizontal } from 'lucide-react';
-import { VikunjaProject, normalizeHexColor } from '../../types/vikunja';
+import { VikunjaProject } from '../../types/vikunja';
 import { WidgetInstanceConfig } from '../../types/widget';
 import { pickDefaultProjectId } from '../../services/syncEngine';
+import { resolveProjectColor } from '../../utils/calendarGrid';
 
 interface QuickAddBarProps {
   windowLabel?: string;
   projects: VikunjaProject[];
+  projectColors?: Record<string, string>;
   widget: WidgetInstanceConfig | null;
+  quickAddOpenDetails?: boolean;
   onQuickCreate: (title: string, projectId: number) => void;
   onExpandCreate: (draftTitle: string, projectId: number, anchorEl: HTMLElement) => void;
   onUpdateWidget: (next: WidgetInstanceConfig) => void;
@@ -18,7 +21,9 @@ interface QuickAddBarProps {
 export const QuickAddBar: React.FC<QuickAddBarProps> = ({
   windowLabel,
   projects,
+  projectColors,
   widget,
+  quickAddOpenDetails = false,
   onQuickCreate,
   onExpandCreate,
   onUpdateWidget,
@@ -27,6 +32,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastAutoExpandAtRef = useRef(0);
 
   useEffect(() => {
     if (!windowLabel) return;
@@ -54,7 +60,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
     widget?.defaultCreateProjectId ?? null,
   );
   const defaultProject = projects.find((p) => p.id === defaultProjectId);
-  const dotColor = normalizeHexColor(defaultProject?.hex_color) || 'var(--widget-accent)';
+  const dotColor = resolveProjectColor(defaultProject, projectColors) || 'var(--widget-accent)';
 
   const handleSubmit = () => {
     const trimmed = title.trim();
@@ -104,6 +110,15 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
           type="text"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
+          onFocus={(e) => {
+            if (!quickAddOpenDetails || !defaultProjectId || !containerRef.current) return;
+            const now = Date.now();
+            if (now - lastAutoExpandAtRef.current < 350) return;
+            lastAutoExpandAtRef.current = now;
+            e.currentTarget.blur();
+            onExpandCreate(title.trim(), defaultProjectId, containerRef.current);
+            setTitle('');
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               if (e.shiftKey) {
@@ -115,7 +130,11 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
             }
           }}
           placeholder={
-            defaultProjectId ? '添加事项，回车创建' : '请先配置 Vikunja 账号'
+            defaultProjectId
+              ? quickAddOpenDetails
+                ? '点击添加事项（展开详情）'
+                : '添加事项，回车创建'
+              : '请先配置 Vikunja 账号'
           }
           className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-white/65"
           style={{
@@ -173,7 +192,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"
                     style={{
-                      backgroundColor: normalizeHexColor(p.hex_color) || 'var(--widget-accent)',
+                      backgroundColor: resolveProjectColor(p, projectColors) || 'var(--widget-accent)',
                     }}
                   />
                   <span className="truncate">{p.title}</span>

@@ -4,7 +4,7 @@ import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
 import dayjs from 'dayjs';
 import { Check, Plus, Repeat, X } from 'lucide-react';
-import { VIKUNJA_EMPTY_DATE, VikunjaProject, VikunjaTask } from '../../types/vikunja';
+import { VikunjaProject, VikunjaTask } from '../../types/vikunja';
 import { WidgetThemeConfig } from '../../types/widget';
 import { getChineseCalendarInfo } from '../../utils/chineseLunar';
 import { useHolidayStore } from '../../services/holidaySubscription';
@@ -27,9 +27,10 @@ const WEEKDAY_HEADERS = ['星期一', '星期二', '星期三', '星期四', '�
 
 interface MonthViewProps {
   anchorMonth: Date;
-  selectedDateKey: string;
+  selectedDateKey: string | null;
   tasks: VikunjaTask[];
   projects: VikunjaProject[];
+  projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
   showChineseCalendar: boolean;
   showWeather: boolean;
@@ -41,11 +42,20 @@ interface MonthViewProps {
   onResizeTaskSpan: (task: VikunjaTask, startDateKey: string, endDateKey: string) => void;
 }
 
-interface ResizeDragState {
+interface FluidResizeSession {
   task: VikunjaTask;
   edge: 'start' | 'end';
-  fixedDateKey: string;
-  currentDateKey: string;
+  origStartKey: string;
+  origEndKey: string;
+  fixedIdx: number;
+  originRow: number;
+  originTopPx: number;
+  color: string;
+}
+
+interface FluidResizeVisual {
+  animFloat: number;
+  hoveredDayIdx: number;
 }
 
 interface DraggableTaskChipProps {
@@ -56,9 +66,17 @@ interface DraggableTaskChipProps {
   theme: WidgetThemeConfig;
   taskFontSize: number;
   barHeight: number;
+  hiddenForResize: boolean;
   onClick: (el: HTMLElement) => void;
   onToggleDone: () => void;
-  onStartResize: (task: VikunjaTask, edge: 'start' | 'end', dateKey: string) => void;
+  onStartResize: (
+    task: VikunjaTask,
+    edge: 'start' | 'end',
+    dateKey: string,
+    clientX: number,
+    clientY: number,
+    barEl: HTMLElement | null,
+  ) => void;
 }
 
 const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
@@ -69,6 +87,7 @@ const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
   theme,
   taskFontSize,
   barHeight,
+  hiddenForResize,
   onClick,
   onToggleDone,
   onStartResize,
@@ -92,7 +111,8 @@ const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
     backgroundColor: bg,
     color: textColor,
     textShadow,
-    opacity: isDragging ? 0.35 : 1,
+    opacity: hiddenForResize ? 0 : isDragging ? 0.35 : 1,
+    pointerEvents: hiddenForResize ? 'none' : undefined,
     height: `${barHeight}px`,
     fontSize: `${taskFontSize}px`,
     ...optical,
@@ -116,10 +136,17 @@ const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
         onPointerDown={(e) => {
           e.stopPropagation();
           e.preventDefault();
-          onStartResize(task, 'start', dateKey);
+          onStartResize(
+            task,
+            'start',
+            dateKey,
+            e.clientX,
+            e.clientY,
+            e.currentTarget.parentElement,
+          );
         }}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-y-0 left-0 z-20 flex w-2 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
+        className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
         title="向左拖动设置更早开始日期"
       >
         <span className="h-2.5 w-[2px] rounded-full bg-current/70" />
@@ -150,10 +177,17 @@ const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
         onPointerDown={(e) => {
           e.stopPropagation();
           e.preventDefault();
-          onStartResize(task, 'end', dateKey);
+          onStartResize(
+            task,
+            'end',
+            dateKey,
+            e.clientX,
+            e.clientY,
+            e.currentTarget.parentElement,
+          );
         }}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-y-0 right-0 z-20 flex w-2 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
+        className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
         title="向右拖动延长结束日期"
       >
         <span className="h-2.5 w-[2px] rounded-full bg-current/70" />
@@ -168,9 +202,15 @@ interface DraggableSpanBarProps {
   taskFontSize: number;
   barHeight: number;
   topPx: number;
-  isResizing: boolean;
+  hiddenForResize: boolean;
   onClick: (el: HTMLElement) => void;
-  onStartResize: (task: VikunjaTask, edge: 'start' | 'end') => void;
+  onStartResize: (
+    task: VikunjaTask,
+    edge: 'start' | 'end',
+    clientX: number,
+    clientY: number,
+    barEl: HTMLElement | null,
+  ) => void;
 }
 
 const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
@@ -179,7 +219,7 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
   taskFontSize,
   barHeight,
   topPx,
-  isResizing,
+  hiddenForResize,
   onClick,
   onStartResize,
 }) => {
@@ -219,8 +259,8 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
         color: textColor,
         textShadow,
         transform: CSS.Translate.toString(transform),
-        opacity: isDragging ? 0.35 : 1,
-        outline: isResizing ? '1.5px solid rgba(255,255,255,0.85)' : undefined,
+        opacity: hiddenForResize ? 0 : isDragging ? 0.35 : 1,
+        pointerEvents: hiddenForResize ? 'none' : undefined,
         ...optical,
       }}
       className="widget-task-text group pointer-events-auto absolute z-10 flex cursor-pointer items-center gap-1 rounded-[2px] px-1.5 leading-none hover:brightness-105"
@@ -231,7 +271,7 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
           onPointerDown={(e) => {
             e.stopPropagation();
             e.preventDefault();
-            onStartResize(seg.task, 'start');
+            onStartResize(seg.task, 'start', e.clientX, e.clientY, e.currentTarget.parentElement);
           }}
           onClick={(e) => e.stopPropagation()}
           className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
@@ -250,7 +290,7 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
           onPointerDown={(e) => {
             e.stopPropagation();
             e.preventDefault();
-            onStartResize(seg.task, 'end');
+            onStartResize(seg.task, 'end', e.clientX, e.clientY, e.currentTarget.parentElement);
           }}
           onClick={(e) => e.stopPropagation()}
           className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
@@ -272,6 +312,7 @@ interface DroppableDayCellProps {
   spanningTracks: number;
   singleTasks: VikunjaTask[];
   projects: VikunjaProject[];
+  projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
   dateFontSize: number;
   taskFontSize: number;
@@ -281,11 +322,19 @@ interface DroppableDayCellProps {
   borderColor: string;
   isLastCol: boolean;
   isLastRow: boolean;
+  resizingTaskId: number | null;
   onSelect: () => void;
   onDoubleClickCreate: (el: HTMLElement) => void;
   onEditTask: (task: VikunjaTask, el: HTMLElement) => void;
   onToggleDone: (task: VikunjaTask) => void;
-  onStartResize: (task: VikunjaTask, edge: 'start' | 'end', dateKey: string) => void;
+  onStartResize: (
+    task: VikunjaTask,
+    edge: 'start' | 'end',
+    dateKey: string,
+    clientX: number,
+    clientY: number,
+    barEl: HTMLElement | null,
+  ) => void;
   onOpenOverflow: (dateKey: string) => void;
 }
 
@@ -298,6 +347,7 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
   spanningTracks,
   singleTasks,
   projects,
+  projectColors,
   theme,
   dateFontSize,
   taskFontSize,
@@ -307,6 +357,7 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
   borderColor,
   isLastCol,
   isLastRow,
+  resizingTaskId,
   onSelect,
   onDoubleClickCreate,
   onEditTask,
@@ -364,7 +415,7 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
         cell.inCurrentMonth ? '' : 'opacity-45'
       }`}
     >
-      {/* 单元格头部：公历数字 + 农历/节气文字 + 休/班（独立底色） + 未来7天预报/新建 */}
+      {/* 单元格头部：公历数字 + 农历/节气文字 + 休/班 + 未来7天预报/新建 */}
       <div
         style={{ height: `${headerHeight}px`, fontSize: `${dateFontSize}px` }}
         className="flex shrink-0 items-center justify-between gap-1 px-0.5 leading-none"
@@ -458,7 +509,7 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
         </div>
       </div>
 
-      {/* 单日任务条列表（预留跨天任务轨道高度） */}
+      {/* 单日任务条列表 */}
       <div
         className="mt-0.5 flex flex-1 flex-col gap-[2px] overflow-hidden"
         style={{
@@ -471,10 +522,11 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
             dragId={`single-${task.id}`}
             dateKey={cell.dateKey}
             task={task}
-            color={resolveTaskColor(task, projects, defaultTaskColor)}
+            color={resolveTaskColor(task, projects, defaultTaskColor, projectColors)}
             theme={theme}
             taskFontSize={taskFontSize}
             barHeight={barHeight}
+            hiddenForResize={resizingTaskId === task.id}
             onClick={(el) => onEditTask(task, el)}
             onToggleDone={() => onToggleDone(task)}
             onStartResize={onStartResize}
@@ -502,6 +554,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
   selectedDateKey,
   tasks,
   projects,
+  projectColors,
   theme,
   showChineseCalendar,
   showWeather,
@@ -512,11 +565,37 @@ export const MonthView: React.FC<MonthViewProps> = ({
   onToggleDone,
   onResizeTaskSpan,
 }) => {
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const [overflowDateKey, setOverflowDateKey] = useState<string | null>(null);
-  const [resizeState, setResizeState] = useState<ResizeDragState | null>(null);
-  const resizeStateRef = useRef<ResizeDragState | null>(null);
+  const [resizeSession, setResizeSession] = useState<FluidResizeSession | null>(null);
+  const [resizeVisual, setResizeVisual] = useState<FluidResizeVisual | null>(null);
+
+  const sessionRef = useRef<FluidResizeSession | null>(null);
+  const targetFloatRef = useRef<number>(0);
+  const animFloatRef = useRef<number>(0);
+  const hoveredDayIdxRef = useRef<number>(0);
   const justResizedUntilRef = useRef(0);
   const weather = useWeatherStore((s) => s.weather);
+
+  const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
+  const layout = useMemo(
+    () => layoutMonthTasks(anchorMonth, tasks, projects, defaultTaskColor, projectColors),
+    [anchorMonth, tasks, projects, defaultTaskColor, projectColors],
+  );
+
+  const gridStartDay = useMemo(
+    () => dayjs(layout.weeks[0][0].date).startOf('day'),
+    [layout.weeks],
+  );
+  const numWeeks = layout.weeks.length;
+  const totalGridDays = numWeeks * 7;
+
+  const dateFontSize = theme.dateFontSize || 12;
+  const taskFontSize = theme.taskFontSize || 11;
+  const headerHeight = dateFontSize + 7;
+  const barHeight = taskFontSize + 6;
+  const trackPitch = barHeight + 2;
+  const spanTopBase = 4 + headerHeight + 2;
 
   useEffect(() => {
     if (!overflowDateKey) return;
@@ -531,110 +610,240 @@ export const MonthView: React.FC<MonthViewProps> = ({
     };
   }, [overflowDateKey]);
 
+  const pointerToGridPos = (clientX: number, clientY: number) => {
+    const gridEl = gridRef.current;
+    if (!gridEl) return null;
+    const rect = gridEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const colW = rect.width / 7;
+    const rowH = rect.height / numWeeks;
+    const relX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const relY = Math.max(0, Math.min(rect.height - 1, clientY - rect.top));
+    const row = Math.max(0, Math.min(numWeeks - 1, Math.floor(relY / rowH)));
+    const colFloat = Math.max(0, Math.min(7, relX / colW));
+    const colIdx = Math.max(0, Math.min(6, Math.floor(colFloat)));
+    return {
+      cursorFloat: row * 7 + colFloat,
+      dayIdx: row * 7 + colIdx,
+      row,
+      rowH,
+    };
+  };
+
   const startRangeResize = (
     task: VikunjaTask,
     edge: 'start' | 'end',
-    fallbackDateKey?: string,
+    fallbackDateKey: string | undefined,
+    clientX: number,
+    clientY: number,
+    barEl: HTMLElement | null,
   ) => {
     const span = getTaskSpanRange(task);
-    const origStartKey = span.isMultiDay && span.startDay
-      ? span.startDay.format('YYYY-MM-DD')
-      : span.anchorDay?.format('YYYY-MM-DD') || fallbackDateKey || dayjs().format('YYYY-MM-DD');
-    const origEndKey = span.isMultiDay && span.endDay
-      ? span.endDay.format('YYYY-MM-DD')
-      : origStartKey;
+    const origStartKey =
+      span.isMultiDay && span.startDay
+        ? span.startDay.format('YYYY-MM-DD')
+        : span.anchorDay?.format('YYYY-MM-DD') || fallbackDateKey || dayjs().format('YYYY-MM-DD');
+    const origEndKey =
+      span.isMultiDay && span.endDay ? span.endDay.format('YYYY-MM-DD') : origStartKey;
 
-    const initial: ResizeDragState = {
+    const origStartIdx = dayjs(origStartKey).startOf('day').diff(gridStartDay, 'day');
+    const origEndIdx = dayjs(origEndKey).startOf('day').diff(gridStartDay, 'day');
+    const fixedIdx = edge === 'start' ? origEndIdx : origStartIdx;
+    const activeDayIdx = edge === 'start' ? origStartIdx : origEndIdx;
+    const initialFloat = edge === 'start' ? origStartIdx : origEndIdx + 1;
+
+    let originRow = Math.max(0, Math.min(numWeeks - 1, Math.floor(activeDayIdx / 7)));
+    let originTopPx = spanTopBase;
+    const gridEl = gridRef.current;
+    if (gridEl && barEl) {
+      const gridRect = gridEl.getBoundingClientRect();
+      const barRect = barEl.getBoundingClientRect();
+      const rowH = gridRect.height / numWeeks;
+      const computedRow = Math.max(
+        0,
+        Math.min(numWeeks - 1, Math.floor((barRect.top - gridRect.top + 2) / rowH)),
+      );
+      originRow = computedRow;
+      originTopPx = Math.max(2, barRect.top - (gridRect.top + computedRow * rowH));
+    }
+
+    const session: FluidResizeSession = {
       task,
       edge,
-      fixedDateKey: edge === 'start' ? origEndKey : origStartKey,
-      currentDateKey: edge === 'start' ? origStartKey : origEndKey,
+      origStartKey,
+      origEndKey,
+      fixedIdx,
+      originRow,
+      originTopPx,
+      color: resolveTaskColor(task, projects, defaultTaskColor, projectColors),
     };
-    resizeStateRef.current = initial;
-    setResizeState(initial);
+
+    const initialPtr = pointerToGridPos(clientX, clientY);
+    const startTarget = initialPtr ? initialPtr.cursorFloat : initialFloat;
+    sessionRef.current = session;
+    animFloatRef.current = initialFloat;
+    targetFloatRef.current = startTarget;
+    hoveredDayIdxRef.current = activeDayIdx;
+
+    setResizeSession(session);
+    setResizeVisual({ animFloat: initialFloat, hoveredDayIdx: activeDayIdx });
   };
 
   useEffect(() => {
-    if (!resizeState) return;
+    if (!resizeSession) return;
     document.body.style.cursor = 'ew-resize';
+    document.body.style.userSelect = 'none';
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    let lastCommittedAnim = animFloatRef.current;
+    let lastCommittedDay = hoveredDayIdxRef.current;
+
+    const tick = (now: number) => {
+      const dt = Math.max(0.001, Math.min(0.05, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const target = targetFloatRef.current;
+      const cur = animFloatRef.current;
+      const diff = target - cur;
+      // 跨行时快速伸长跟过去，同行内跟手顺滑
+      const speed = Math.abs(diff) > 2.5 ? 24 : 34;
+      const factor = 1 - Math.exp(-speed * dt);
+      const next = Math.abs(diff) < 0.003 ? target : cur + diff * factor;
+      animFloatRef.current = next;
+
+      const dayIdx = hoveredDayIdxRef.current;
+      if (Math.abs(next - lastCommittedAnim) > 0.002 || dayIdx !== lastCommittedDay) {
+        lastCommittedAnim = next;
+        lastCommittedDay = dayIdx;
+        setResizeVisual({ animFloat: next, hoveredDayIdx: dayIdx });
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
 
     const handlePointerMove = (e: PointerEvent) => {
-      const el = document
-        .elementFromPoint(e.clientX, e.clientY)
-        ?.closest('[data-date-key]') as HTMLElement | null;
-      const hoveredKey = el?.dataset.dateKey;
-      const cur = resizeStateRef.current;
-      if (hoveredKey && cur && hoveredKey !== cur.currentDateKey) {
-        const next: ResizeDragState = { ...cur, currentDateKey: hoveredKey };
-        resizeStateRef.current = next;
-        setResizeState(next);
-      }
+      const pos = pointerToGridPos(e.clientX, e.clientY);
+      if (!pos) return;
+      targetFloatRef.current = pos.cursorFloat;
+      hoveredDayIdxRef.current = pos.dayIdx;
     };
 
     const finishResize = () => {
+      window.cancelAnimationFrame(rafId);
       document.body.style.cursor = '';
-      const cur = resizeStateRef.current;
-      resizeStateRef.current = null;
-      setResizeState(null);
+      document.body.style.userSelect = '';
+
+      const session = sessionRef.current;
+      const finalDayIdx = hoveredDayIdxRef.current;
+      sessionRef.current = null;
+      setResizeSession(null);
+      setResizeVisual(null);
       justResizedUntilRef.current = Date.now() + 200;
 
-      if (!cur) return;
-      const [startKey, endKey] =
-        cur.fixedDateKey <= cur.currentDateKey
-          ? [cur.fixedDateKey, cur.currentDateKey]
-          : [cur.currentDateKey, cur.fixedDateKey];
-      onResizeTaskSpan(cur.task, startKey, endKey);
+      if (!session) return;
+      const startIdx = Math.min(session.fixedIdx, finalDayIdx);
+      const endIdx = Math.max(session.fixedIdx, finalDayIdx);
+      const startKey = gridStartDay.add(startIdx, 'day').format('YYYY-MM-DD');
+      const endKey = gridStartDay.add(endIdx, 'day').format('YYYY-MM-DD');
+      if (startKey !== session.origStartKey || endKey !== session.origEndKey) {
+        onResizeTaskSpan(session.task, startKey, endKey);
+      }
     };
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', finishResize);
     window.addEventListener('pointercancel', finishResize);
     return () => {
+      window.cancelAnimationFrame(rafId);
       document.body.style.cursor = '';
+      document.body.style.userSelect = '';
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', finishResize);
       window.removeEventListener('pointercancel', finishResize);
     };
-  }, [Boolean(resizeState), onResizeTaskSpan]);
+  }, [resizeSession, gridStartDay, numWeeks, onResizeTaskSpan]);
 
-  const effectiveTasks = useMemo(() => {
-    if (!resizeState) return tasks;
-    const [startKey, endKey] =
-      resizeState.fixedDateKey <= resizeState.currentDateKey
-        ? [resizeState.fixedDateKey, resizeState.currentDateKey]
-        : [resizeState.currentDateKey, resizeState.fixedDateKey];
+  const fluidOverlaySegments = useMemo(() => {
+    if (!resizeSession || !resizeVisual) return [];
+    const { fixedIdx, edge } = resizeSession;
+    const anim = resizeVisual.animFloat;
 
-    return tasks.map((t) => {
-      if (t.id !== resizeState.task.id) return t;
-      if (startKey === endKey) {
-        return {
-          ...t,
-          start_date: VIKUNJA_EMPTY_DATE,
-          end_date: VIKUNJA_EMPTY_DATE,
-          due_date: `${endKey}T23:59:00Z`,
-        };
+    let spanStartFloat: number;
+    let spanEndFloat: number;
+    let activeIsRight: boolean;
+
+    if (edge === 'end') {
+      if (anim >= fixedIdx) {
+        spanStartFloat = fixedIdx;
+        spanEndFloat = Math.max(fixedIdx + 0.16, anim);
+        activeIsRight = true;
+      } else {
+        spanStartFloat = anim;
+        spanEndFloat = fixedIdx + 1;
+        activeIsRight = false;
       }
-      return {
-        ...t,
-        start_date: `${startKey}T00:00:00Z`,
-        end_date: `${endKey}T23:59:00Z`,
-        due_date: `${endKey}T23:59:00Z`,
-      };
-    });
-  }, [tasks, resizeState]);
+    } else {
+      if (anim <= fixedIdx + 1) {
+        spanStartFloat = Math.min(fixedIdx + 0.84, anim);
+        spanEndFloat = fixedIdx + 1;
+        activeIsRight = false;
+      } else {
+        spanStartFloat = fixedIdx;
+        spanEndFloat = anim;
+        activeIsRight = true;
+      }
+    }
 
-  const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
-  const layout = useMemo(
-    () => layoutMonthTasks(anchorMonth, effectiveTasks, projects, defaultTaskColor),
-    [anchorMonth, effectiveTasks, projects, defaultTaskColor],
-  );
+    const visStart = Math.max(0, spanStartFloat);
+    const visEnd = Math.min(totalGridDays, spanEndFloat);
+    if (visEnd <= visStart + 0.005) return [];
 
-  const dateFontSize = theme.dateFontSize || 12;
-  const taskFontSize = theme.taskFontSize || 11;
-  const headerHeight = dateFontSize + 7;
-  const barHeight = taskFontSize + 6;
-  const trackPitch = barHeight + 2;
-  const spanTopBase = 4 + headerHeight + 2;
+    const firstRow = Math.max(0, Math.floor(visStart / 7));
+    const lastRow = Math.min(numWeeks - 1, Math.floor((visEnd - 0.0001) / 7));
+
+    const segs: {
+      row: number;
+      leftPct: number;
+      widthPct: number;
+      continuesLeft: boolean;
+      continuesRight: boolean;
+      showTitle: boolean;
+      isActiveLeftCap: boolean;
+      isActiveRightCap: boolean;
+    }[] = [];
+
+    for (let r = firstRow; r <= lastRow; r += 1) {
+      const rowStart = r * 7;
+      const rowEnd = (r + 1) * 7;
+      const s = Math.max(visStart, rowStart) - rowStart;
+      const e = Math.min(visEnd, rowEnd) - rowStart;
+      if (e <= s + 0.005) continue;
+
+      const continuesLeft = spanStartFloat < rowStart - 0.001;
+      const continuesRight = spanEndFloat > rowEnd + 0.001;
+      segs.push({
+        row: r,
+        leftPct: (s / 7) * 100,
+        widthPct: ((e - s) / 7) * 100,
+        continuesLeft,
+        continuesRight,
+        showTitle: r === firstRow,
+        isActiveLeftCap: !activeIsRight && !continuesLeft,
+        isActiveRightCap: activeIsRight && !continuesRight,
+      });
+    }
+    return segs;
+  }, [resizeSession, resizeVisual, numWeeks, totalGridDays]);
+
+  const resizeDateLabel = useMemo(() => {
+    if (!resizeSession || !resizeVisual) return null;
+    const sIdx = Math.min(resizeSession.fixedIdx, resizeVisual.hoveredDayIdx);
+    const eIdx = Math.max(resizeSession.fixedIdx, resizeVisual.hoveredDayIdx);
+    const sStr = gridStartDay.add(sIdx, 'day').format('MM.DD');
+    const eStr = gridStartDay.add(eIdx, 'day').format('MM.DD');
+    return sIdx === eIdx ? sStr : `${sStr} ~ ${eStr}`;
+  }, [resizeSession, resizeVisual, gridStartDay]);
 
   const borderColor = 'var(--widget-grid-border)';
   const overflowTasks = overflowDateKey
@@ -660,7 +869,8 @@ export const MonthView: React.FC<MonthViewProps> = ({
 
       {/* 细网格月历主体 */}
       <div
-        className="grid min-h-0 flex-1 overflow-hidden rounded-[2px]"
+        ref={gridRef}
+        className="relative grid min-h-0 flex-1 overflow-hidden rounded-[2px]"
         style={{
           border: `1px solid ${borderColor}`,
           gridTemplateRows: `repeat(${layout.weeks.length}, minmax(0, 1fr))`,
@@ -681,6 +891,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                   spanningTracks={layout.spanningTrackCountByDay.get(cell.dateKey) || 0}
                   singleTasks={layout.singleTasksByDay.get(cell.dateKey) || []}
                   projects={projects}
+                  projectColors={projectColors}
                   theme={theme}
                   dateFontSize={dateFontSize}
                   taskFontSize={taskFontSize}
@@ -690,6 +901,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                   borderColor={borderColor}
                   isLastCol={colIdx === 6}
                   isLastRow={weekIdx === layout.weeks.length - 1}
+                  resizingTaskId={resizeSession?.task.id ?? null}
                   onSelect={() => onSelectDate(cell.dateKey)}
                   onDoubleClickCreate={(el) => onCreateAtDate(cell.dateKey, el)}
                   onEditTask={handleSafeEdit}
@@ -709,24 +921,83 @@ export const MonthView: React.FC<MonthViewProps> = ({
                     taskFontSize={taskFontSize}
                     barHeight={barHeight}
                     topPx={spanTopBase + seg.trackIndex * trackPitch}
-                    isResizing={resizeState?.task.id === seg.task.id}
+                    hiddenForResize={resizeSession?.task.id === seg.task.id}
                     onClick={(el) => handleSafeEdit(seg.task, el)}
-                    onStartResize={(task, edge) => startRangeResize(task, edge)}
+                    onStartResize={(task, edge, cx, cy, barEl) =>
+                      startRangeResize(task, edge, undefined, cx, cy, barEl)
+                    }
                   />
                 ))}
               </div>
             </div>
           );
         })}
+
+        {/* 丝滑跟手拖动实时预览层（60fps 像素级拉伸 + 跨行流畅延伸） */}
+        {resizeSession && fluidOverlaySegments.length > 0 && (() => {
+          const { bg, textColor, textShadow } = resolveTaskBarStyle(
+            resizeSession.color,
+            Math.max(45, theme.taskBarOpacity),
+            theme.taskTextOpacity,
+            theme.taskTextColor,
+            theme.tintColor,
+            resizeSession.task.done,
+          );
+          const optical = getTaskFontOpticalStyle(taskFontSize);
+          const rowHeightPct = 100 / numWeeks;
+
+          return (
+            <div className="pointer-events-none absolute inset-0 z-30">
+              {fluidOverlaySegments.map((seg) => {
+                const topOffset =
+                  seg.row === resizeSession.originRow ? resizeSession.originTopPx : spanTopBase;
+                const leftInset = seg.continuesLeft ? 0 : 3;
+                const rightInset = seg.continuesRight ? 0 : 3;
+                return (
+                  <div
+                    key={seg.row}
+                    style={{
+                      position: 'absolute',
+                      top: `calc(${seg.row * rowHeightPct}% + ${topOffset}px)`,
+                      left: `calc(${seg.leftPct}% + ${leftInset}px)`,
+                      width: `max(12px, calc(${seg.widthPct}% - ${leftInset + rightInset}px))`,
+                      height: `${barHeight}px`,
+                      fontSize: `${taskFontSize}px`,
+                      backgroundColor: bg,
+                      color: textColor,
+                      textShadow,
+                      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255,255,255,0.65)',
+                      ...optical,
+                    }}
+                    className={`widget-task-text flex items-center gap-1 px-1.5 leading-none ${
+                      seg.continuesLeft ? 'rounded-l-none' : 'rounded-l-[3px]'
+                    } ${seg.continuesRight ? 'rounded-r-none' : 'rounded-r-[3px]'}`}
+                  >
+                    {seg.isActiveLeftCap && (
+                      <span className="absolute inset-y-0 left-0 w-[3px] rounded-l-[3px] bg-white/90" />
+                    )}
+                    {seg.showTitle && (
+                      <span
+                        className={`truncate ${resizeSession.task.done ? 'line-through' : ''}`}
+                      >
+                        {resizeSession.task.title}
+                      </span>
+                    )}
+                    {seg.isActiveRightCap && (
+                      <span className="absolute inset-y-0 right-0 w-[3px] rounded-r-[3px] bg-white/90" />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
       </div>
 
       {/* 拖动起止范围时的底部悬浮提示 */}
-      {resizeState && (
+      {resizeDateLabel && (
         <div className="widget-glass-popover accent-text pointer-events-none absolute bottom-3 left-1/2 z-50 -translate-x-1/2 rounded-full px-3 py-1 text-[11px] font-medium">
-          日程范围：
-          {resizeState.fixedDateKey <= resizeState.currentDateKey
-            ? `${dayjs(resizeState.fixedDateKey).format('MM.DD')} ~ ${dayjs(resizeState.currentDateKey).format('MM.DD')}`
-            : `${dayjs(resizeState.currentDateKey).format('MM.DD')} ~ ${dayjs(resizeState.fixedDateKey).format('MM.DD')}`}
+          日程范围：{resizeDateLabel}
         </div>
       )}
 
@@ -746,7 +1017,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
           <div className="widget-scroll max-h-56 space-y-1 overflow-y-auto">
             {overflowTasks.map((task) => {
               const { bg, textColor, textShadow } = resolveTaskBarStyle(
-                resolveTaskColor(task, projects, defaultTaskColor),
+                resolveTaskColor(task, projects, defaultTaskColor, projectColors),
                 theme.taskBarOpacity,
                 theme.taskTextOpacity,
                 theme.taskTextColor,

@@ -205,6 +205,32 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
   } | null>(null);
   const latestSizeRef = useRef({ w: editorWidth, h: editorHeight });
   const titleAreaRef = useRef<HTMLTextAreaElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const submittedRef = useRef(false);
+
+  useEffect(() => {
+    if (!target) return;
+    submittedRef.current = false;
+    const focusTitle = () => {
+      const el = editorTitleWrap ? titleAreaRef.current : titleInputRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      try {
+        el.setSelectionRange(len, len);
+      } catch {
+        // ignore
+      }
+    };
+    const raf = window.requestAnimationFrame(focusTitle);
+    const t1 = window.setTimeout(focusTitle, 60);
+    const t2 = window.setTimeout(focusTitle, 150);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [target, editorTitleWrap]);
 
   useEffect(() => {
     if (!resizingRef.current) {
@@ -331,8 +357,10 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
   };
 
   const commitPayload = (overrideDone?: boolean) => {
+    if (submittedRef.current) return;
     const cleanTitle = title.trim();
     if (!cleanTitle) return;
+    submittedRef.current = true;
     const rep = computeRepeatPayload();
     const effectiveDone = overrideDone !== undefined ? overrideDone : done;
 
@@ -495,6 +523,7 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
             />
           ) : (
             <input
+              ref={titleInputRef}
               type="text"
               autoFocus
               value={title}

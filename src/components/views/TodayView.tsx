@@ -17,6 +17,7 @@ import {
 import { WidgetThemeConfig } from '../../types/widget';
 import {
   getTaskFontOpticalStyle,
+  resolveProjectColor,
   resolveTaskBarStyle,
   resolveTaskColor,
 } from '../../utils/calendarGrid';
@@ -24,6 +25,7 @@ import {
 interface TodayViewProps {
   tasks: VikunjaTask[];
   projects: VikunjaProject[];
+  projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
   onEditTask: (task: VikunjaTask, el: HTMLElement) => void;
   onToggleDone: (task: VikunjaTask) => void;
@@ -33,6 +35,7 @@ interface TodayViewProps {
 export const TodayView: React.FC<TodayViewProps> = ({
   tasks,
   projects,
+  projectColors,
   theme,
   onEditTask,
   onToggleDone,
@@ -103,6 +106,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
       task,
       projects,
       theme.defaultTaskColor || theme.accentColor,
+      projectColors,
     );
     const taskFontSize = theme.taskFontSize || 11;
     const { bg, textColor, textShadow } = resolveTaskBarStyle(
@@ -156,7 +160,10 @@ export const TodayView: React.FC<TodayViewProps> = ({
                   <span
                     className="h-1.5 w-1.5 rounded-full"
                     style={{
-                      backgroundColor: normalizeHexColor(proj.hex_color) || 'var(--widget-accent)',
+                      backgroundColor:
+                        resolveProjectColor(proj, projectColors) ||
+                        normalizeHexColor(proj.hex_color) ||
+                        'var(--widget-accent)',
                     }}
                   />
                   {proj.title}

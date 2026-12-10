@@ -29,6 +29,28 @@ import {
   updateTask as apiUpdateTask,
 } from './vikunjaClient';
 
+function dedupeTasksById(tasks: VikunjaTask[]): VikunjaTask[] {
+  const seen = new Map<number, number>();
+  const out: VikunjaTask[] = [];
+  for (const t of tasks) {
+    const idx = seen.get(t.id);
+    if (idx !== undefined) {
+      out[idx] = t;
+    } else {
+      seen.set(t.id, out.length);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+function normalizeSnapshot(snap: VikunjaSnapshot): VikunjaSnapshot {
+  return {
+    ...snap,
+    tasks: dedupeTasksById(snap.tasks || []),
+  };
+}
+
 interface SyncStoreState {
   snapshot: VikunjaSnapshot;
   authMeta: VikunjaAuthMeta;
@@ -65,7 +87,7 @@ export const useSyncStore = create<SyncStoreState>((set) => ({
   authMeta: EMPTY_AUTH,
   toastMessage: null,
   isLeader: false,
-  setSnapshot: (snapshot) => set({ snapshot }),
+  setSnapshot: (snapshot) => set({ snapshot: normalizeSnapshot(snapshot) }),
   setAuthMeta: (authMeta) => set({ authMeta }),
   setToastMessage: (toastMessage) => set({ toastMessage }),
   setIsLeader: (isLeader) => set({ isLeader }),
@@ -80,13 +102,21 @@ export function showSyncToast(msg: string, durationMs = 3200): void {
   }, durationMs);
 }
 
-let mutationQueueRunning = false;
+let mutationQueuePromise: Promise<void> | null = null;
 let mutationRerunRequested = false;
+let activeSyncPromise: Promise<void> | null = null;
+const executedCreateMutationIds = new Set<string>();
 let initializedForWindow: string | null = null;
 let pollTimer: number | null = null;
 let jwtTimer: number | null = null;
 let wakeTimer: number | null = null;
 let activePollIntervalSec = 60;
+let tempIdCounter = 0;
+
+function generateTempId(): number {
+  tempIdCounter = (tempIdCounter + 1) % 1000;
+  return -(Date.now() * 1000 + tempIdCounter);
+}
 
 function normalizePollInterval(sec?: number): number {
   if (!sec || !Number.isFinite(sec)) return 60;
@@ -121,11 +151,6 @@ export async function updateSyncIntervalSec(sec: number): Promise<void> {
   if (useSyncStore.getState().isLeader) {
     scheduleLeaderPolling(normalized);
   }
-}
-
-async function persistSnapshot(next: VikunjaSnapshot): Promise<void> {
-  useSyncStore.getState().setSnapshot(next);
-  await invoke('set_vikunja_snapshot', { snapshot: next });
 }
 
 async function getAuthorizedContext(): Promise<{
@@ -195,195 +220,229 @@ function isRepeatingTask(task: VikunjaTask): boolean {
 }
 
 export async function processPendingMutations(): Promise<void> {
-  if (mutationQueueRunning) {
+  if (mutationQueuePromise) {
     mutationRerunRequested = true;
+    await mutationQueuePromise;
     return;
   }
-  mutationQueueRunning = true;
-  try {
-    do {
-      mutationRerunRequested = false;
-      const auth = await getAuthorizedContext();
-      if (!auth) return;
 
-      while (true) {
-        const currentSnap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-        if (!currentSnap.pendingMutations.length) {
-          if (currentSnap.isSyncing) {
-            await persistSnapshot({ ...currentSnap, isSyncing: false });
-          }
-          break;
-        }
+  mutationQueuePromise = (async () => {
+    try {
+      do {
+        mutationRerunRequested = false;
+        const auth = await getAuthorizedContext();
+        if (!auth) return;
 
-        if (!currentSnap.isSyncing) {
-          await persistSnapshot({ ...currentSnap, isSyncing: true, syncError: null });
-        }
-
-        const m = currentSnap.pendingMutations[0];
-        try {
-          let createdRealTask: VikunjaTask | null = null;
-          let updatedServerTask: VikunjaTask | null = null;
-
-          if (m.kind === 'create_task') {
-            const created = await apiCreateTask(auth.ctx, m.projectId, m.payload);
-            if (m.labelIds && m.labelIds.length > 0) {
-              await syncTaskLabels(auth.ctx, created.id, [], m.labelIds);
-              created.labels = currentSnap.labels.filter((l) => m.labelIds!.includes(l.id));
+        while (true) {
+          const currentSnap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
+          if (!currentSnap.pendingMutations.length) {
+            if (currentSnap.isSyncing) {
+              const updated = await invoke<VikunjaSnapshot>('set_vikunja_sync_status', {
+                isSyncing: false,
+                syncError: currentSnap.syncError,
+              });
+              useSyncStore.getState().setSnapshot(updated);
             }
-            createdRealTask = created;
-          } else if (m.kind === 'update_task') {
-            const existing = currentSnap.tasks.find((t) => t.id === m.taskId);
-            if (existing) {
-              const wasRepeating = isRepeatingTask(existing);
-              const serverTask = await apiUpdateTask(auth.ctx, existing, m.patch);
-              if (m.nextLabelIds) {
-                const prevIds = (existing.labels || []).map((l) => l.id);
-                await syncTaskLabels(auth.ctx, existing.id, prevIds, m.nextLabelIds);
-                serverTask.labels = currentSnap.labels.filter((l) =>
-                  m.nextLabelIds!.includes(l.id),
-                );
-              }
-              updatedServerTask = serverTask;
+            break;
+          }
 
-              // 铁律 5：循环任务勾选完成后，以服务端返回的新周期日期覆盖本地并轻提示
-              if (m.patch.done === true && wasRepeating) {
-                const nextDate =
-                  parseVikunjaDate(serverTask.due_date) ||
-                  parseVikunjaDate(serverTask.start_date);
-                if (nextDate) {
-                  showSyncToast(
-                    `已完成本次循环，自动顺延至 ${dayjs(nextDate).format('MM-DD')}`,
+          if (!currentSnap.isSyncing) {
+            const updated = await invoke<VikunjaSnapshot>('set_vikunja_sync_status', {
+              isSyncing: true,
+              syncError: null,
+            });
+            useSyncStore.getState().setSnapshot(updated);
+          }
+
+          const m = currentSnap.pendingMutations[0];
+          try {
+            let createdRealTask: VikunjaTask | null = null;
+            let updatedServerTask: VikunjaTask | null = null;
+            let deletedTaskId: number | null = null;
+
+            if (m.kind === 'create_task') {
+              // 防止任何极端竞争导致同一 create_task 重复提交 PUT
+              if (executedCreateMutationIds.has(m.mutationId)) {
+                const committed = await invoke<VikunjaSnapshot>('commit_vikunja_mutation', {
+                  mutationId: m.mutationId,
+                  tempId: m.tempId,
+                  realTask: null,
+                  updatedTask: null,
+                  deletedTaskId: null,
+                  dropTempOnError: false,
+                  lastSyncedAt: null,
+                });
+                useSyncStore.getState().setSnapshot(committed);
+                continue;
+              }
+              executedCreateMutationIds.add(m.mutationId);
+              if (executedCreateMutationIds.size > 200) {
+                const firstKey = executedCreateMutationIds.values().next().value;
+                if (firstKey) executedCreateMutationIds.delete(firstKey);
+              }
+
+              const created = await apiCreateTask(auth.ctx, m.projectId, m.payload);
+              if (m.labelIds && m.labelIds.length > 0) {
+                await syncTaskLabels(auth.ctx, created.id, [], m.labelIds);
+                created.labels = currentSnap.labels.filter((l) => m.labelIds!.includes(l.id));
+              }
+              createdRealTask = created;
+            } else if (m.kind === 'update_task') {
+              if (m.taskId < 0) {
+                // 对应的创建已被取消或不存在，安全跳过避免请求非法负数 ID
+                const committed = await invoke<VikunjaSnapshot>('commit_vikunja_mutation', {
+                  mutationId: m.mutationId,
+                  tempId: null,
+                  realTask: null,
+                  updatedTask: null,
+                  deletedTaskId: null,
+                  dropTempOnError: false,
+                  lastSyncedAt: null,
+                });
+                useSyncStore.getState().setSnapshot(committed);
+                continue;
+              }
+              const existing = currentSnap.tasks.find((t) => t.id === m.taskId);
+              if (existing) {
+                const wasRepeating = isRepeatingTask(existing);
+                const serverTask = await apiUpdateTask(auth.ctx, existing, m.patch);
+                if (m.nextLabelIds) {
+                  const prevIds = (existing.labels || []).map((l) => l.id);
+                  await syncTaskLabels(auth.ctx, existing.id, prevIds, m.nextLabelIds);
+                  serverTask.labels = currentSnap.labels.filter((l) =>
+                    m.nextLabelIds!.includes(l.id),
                   );
                 }
+                updatedServerTask = serverTask;
+
+                // 铁律 5：循环任务勾选完成后，以服务端返回的新周期日期覆盖本地并轻提示
+                if (m.patch.done === true && wasRepeating) {
+                  const nextDate =
+                    parseVikunjaDate(serverTask.due_date) ||
+                    parseVikunjaDate(serverTask.start_date);
+                  if (nextDate) {
+                    showSyncToast(
+                      `已完成本次循环，自动顺延至 ${dayjs(nextDate).format('MM-DD')}`,
+                    );
+                  }
+                }
               }
+            } else if (m.kind === 'delete_task') {
+              if (m.taskId > 0) {
+                await apiDeleteTask(auth.ctx, m.taskId);
+              }
+              deletedTaskId = m.taskId;
             }
-          } else if (m.kind === 'delete_task') {
-            await apiDeleteTask(auth.ctx, m.taskId);
-          }
 
-          // 重新读取最新快照，仅剔除已完成的那一条 mutation，完整保留请求飞行期间用户新产生的乐观改动
-          const freshSnap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-          let nextTasks = [...freshSnap.tasks];
-          let nextPending = freshSnap.pendingMutations.filter(
-            (item) => item.mutationId !== m.mutationId,
-          );
-
-          if (m.kind === 'create_task' && createdRealTask) {
-            nextTasks = nextTasks.map((t) =>
-              t.id === m.tempId ? createdRealTask! : t,
-            );
-            nextPending = nextPending.map((item) => {
-              if (
-                (item.kind === 'update_task' || item.kind === 'delete_task') &&
-                item.taskId === m.tempId
-              ) {
-                return { ...item, taskId: createdRealTask!.id };
-              }
-              return item;
+            const committed = await invoke<VikunjaSnapshot>('commit_vikunja_mutation', {
+              mutationId: m.mutationId,
+              tempId: m.kind === 'create_task' ? m.tempId : null,
+              realTask: createdRealTask,
+              updatedTask: updatedServerTask,
+              deletedTaskId,
+              dropTempOnError: false,
+              lastSyncedAt: new Date().toISOString(),
             });
-          } else if (m.kind === 'update_task' && updatedServerTask) {
-            nextTasks = nextTasks.map((t) =>
-              t.id === m.taskId ? updatedServerTask! : t,
-            );
-          } else if (m.kind === 'delete_task') {
-            nextTasks = nextTasks.filter((t) => t.id !== m.taskId);
-          }
-
-          await persistSnapshot({
-            ...freshSnap,
-            tasks: nextTasks,
-            pendingMutations: nextPending,
-            syncError: null,
-            lastSyncedAt: new Date().toISOString(),
-            isSyncing: nextPending.length > 0,
-          });
-        } catch (err) {
-          const freshSnap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-          if (
-            err instanceof VikunjaApiError &&
-            err.status >= 400 &&
-            err.status < 500 &&
-            err.status !== 408 &&
-            err.status !== 429
-          ) {
-            showSyncToast(`同步失败 (${err.status}): ${err.message}`);
-            const nextPending = freshSnap.pendingMutations.filter(
-              (item) => item.mutationId !== m.mutationId,
-            );
-            const nextTasks =
-              m.kind === 'create_task'
-                ? freshSnap.tasks.filter((t) => t.id !== m.tempId)
-                : freshSnap.tasks;
-            await persistSnapshot({
-              ...freshSnap,
-              tasks: nextTasks,
-              pendingMutations: nextPending,
-              isSyncing: nextPending.length > 0,
-            });
-          } else {
-            await persistSnapshot({
-              ...freshSnap,
-              isSyncing: false,
-              syncError: err instanceof Error ? err.message : '网络异常，已暂存待同步',
-            });
-            return;
+            useSyncStore.getState().setSnapshot(committed);
+          } catch (err) {
+            if (m.kind === 'create_task') {
+              executedCreateMutationIds.delete(m.mutationId);
+            }
+            if (
+              err instanceof VikunjaApiError &&
+              err.status >= 400 &&
+              err.status < 500 &&
+              err.status !== 408 &&
+              err.status !== 429
+            ) {
+              showSyncToast(`同步失败 (${err.status}): ${err.message}`);
+              const committed = await invoke<VikunjaSnapshot>('commit_vikunja_mutation', {
+                mutationId: m.mutationId,
+                tempId: m.kind === 'create_task' ? m.tempId : null,
+                realTask: null,
+                updatedTask: null,
+                deletedTaskId: null,
+                dropTempOnError: m.kind === 'create_task',
+                lastSyncedAt: null,
+              });
+              useSyncStore.getState().setSnapshot(committed);
+            } else {
+              const updated = await invoke<VikunjaSnapshot>('set_vikunja_sync_status', {
+                isSyncing: false,
+                syncError: err instanceof Error ? err.message : '网络异常，已暂存待同步',
+              });
+              useSyncStore.getState().setSnapshot(updated);
+              return;
+            }
           }
         }
-      }
-    } while (mutationRerunRequested);
-  } finally {
-    mutationQueueRunning = false;
-  }
+      } while (mutationRerunRequested);
+    } finally {
+      mutationQueuePromise = null;
+    }
+  })();
+
+  await mutationQueuePromise;
 }
 
 export async function syncNow(forceFetch = true): Promise<void> {
-  const auth = await getAuthorizedContext();
-  if (!auth) return;
-
-  const snap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-  await persistSnapshot({ ...snap, isSyncing: true, syncError: null });
-
-  try {
-    await processPendingMutations();
-    if (!forceFetch) return;
-
-    const latestSnap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-    const [projects, labels, taskResult] = await Promise.all([
-      fetchAllProjects(auth.ctx),
-      fetchAllLabels(auth.ctx),
-      fetchAllTasks(auth.ctx),
-    ]);
-
-    if (taskResult.resolvedMode !== auth.creds.meta.tasksEndpointMode) {
-      await invoke('save_vikunja_credentials', {
-        payload: {
-          meta: { ...auth.creds.meta, tasksEndpointMode: taskResult.resolvedMode },
-          secret: auth.creds.secret,
-        },
-      });
-    }
-
-    // 保留本地尚未提交的临时乐观任务，其余采用服务端权威集合
-    const pendingTempTasks = latestSnap.tasks.filter((t) => t.id < 0);
-    const mergedTasks = [...pendingTempTasks, ...taskResult.tasks];
-
-    await persistSnapshot({
-      tasks: mergedTasks,
-      projects,
-      labels,
-      pendingMutations: latestSnap.pendingMutations,
-      lastSyncedAt: new Date().toISOString(),
-      syncError: null,
-      isSyncing: false,
-    });
-  } catch (err) {
-    const latestSnap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-    await persistSnapshot({
-      ...latestSnap,
-      isSyncing: false,
-      syncError: err instanceof Error ? err.message : '同步失败',
-    });
+  if (activeSyncPromise) {
+    return activeSyncPromise;
   }
+
+  activeSyncPromise = (async () => {
+    const auth = await getAuthorizedContext();
+    if (!auth) return;
+
+    const statusSnap = await invoke<VikunjaSnapshot>('set_vikunja_sync_status', {
+      isSyncing: true,
+      syncError: null,
+    });
+    useSyncStore.getState().setSnapshot(statusSnap);
+
+    try {
+      await processPendingMutations();
+      if (!forceFetch) return;
+
+      const [projects, labels, taskResult] = await Promise.all([
+        fetchAllProjects(auth.ctx),
+        fetchAllLabels(auth.ctx),
+        fetchAllTasks(auth.ctx),
+      ]);
+
+      if (taskResult.resolvedMode !== auth.creds.meta.tasksEndpointMode) {
+        await invoke('save_vikunja_credentials', {
+          payload: {
+            meta: { ...auth.creds.meta, tasksEndpointMode: taskResult.resolvedMode },
+            secret: auth.creds.secret,
+          },
+        });
+      }
+
+      const mergedSnap = await invoke<VikunjaSnapshot>('merge_vikunja_server_snapshot', {
+        tasks: taskResult.tasks,
+        projects,
+        labels,
+        lastSyncedAt: new Date().toISOString(),
+      });
+      useSyncStore.getState().setSnapshot(mergedSnap);
+
+      // 若拉取期间有新变更入队，继续消化队列
+      if (mergedSnap.pendingMutations.length > 0) {
+        processPendingMutations().catch(console.error);
+      }
+    } catch (err) {
+      const updated = await invoke<VikunjaSnapshot>('set_vikunja_sync_status', {
+        isSyncing: false,
+        syncError: err instanceof Error ? err.message : '同步失败',
+      });
+      useSyncStore.getState().setSnapshot(updated);
+    } finally {
+      activeSyncPromise = null;
+    }
+  })();
+
+  return activeSyncPromise;
 }
 
 export async function optimisticCreateTask(
@@ -392,7 +451,7 @@ export async function optimisticCreateTask(
   labelIds?: number[],
 ): Promise<void> {
   const snap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-  const tempId = -Date.now();
+  const tempId = generateTempId();
   const optimisticTask: VikunjaTask = {
     id: tempId,
     title: payload.title || '新待办',
@@ -420,12 +479,11 @@ export async function optimisticCreateTask(
     createdAt: Date.now(),
   };
 
-  await persistSnapshot({
-    ...snap,
-    tasks: [optimisticTask, ...snap.tasks],
-    pendingMutations: [...snap.pendingMutations, mutation],
+  const nextSnap = await invoke<VikunjaSnapshot>('enqueue_vikunja_create', {
+    optimisticTask,
+    mutation,
   });
-  await invoke('dispatch_vikunja_mutation', { mutation });
+  useSyncStore.getState().setSnapshot(nextSnap);
 }
 
 export async function optimisticUpdateTask(
@@ -433,18 +491,6 @@ export async function optimisticUpdateTask(
   patch: Partial<VikunjaTask>,
   nextLabelIds?: number[],
 ): Promise<void> {
-  const snap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-  const existing = snap.tasks.find((t) => t.id === taskId);
-  if (!existing) return;
-
-  const updatedLocal: VikunjaTask = {
-    ...existing,
-    ...patch,
-    labels: nextLabelIds
-      ? snap.labels.filter((l) => nextLabelIds.includes(l.id))
-      : existing.labels,
-  };
-
   const mutation: PendingMutation = {
     mutationId: `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     kind: 'update_task',
@@ -454,16 +500,16 @@ export async function optimisticUpdateTask(
     createdAt: Date.now(),
   };
 
-  await persistSnapshot({
-    ...snap,
-    tasks: snap.tasks.map((t) => (t.id === taskId ? updatedLocal : t)),
-    pendingMutations: [...snap.pendingMutations, mutation],
+  const nextSnap = await invoke<VikunjaSnapshot>('enqueue_vikunja_update', {
+    taskId,
+    patch,
+    nextLabelIds: nextLabelIds ?? null,
+    mutation,
   });
-  await invoke('dispatch_vikunja_mutation', { mutation });
+  useSyncStore.getState().setSnapshot(nextSnap);
 }
 
 export async function optimisticDeleteTask(taskId: number): Promise<void> {
-  const snap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
   const mutation: PendingMutation = {
     mutationId: `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     kind: 'delete_task',
@@ -471,23 +517,19 @@ export async function optimisticDeleteTask(taskId: number): Promise<void> {
     createdAt: Date.now(),
   };
 
-  await persistSnapshot({
-    ...snap,
-    tasks: snap.tasks.filter((t) => t.id !== taskId),
-    pendingMutations: [...snap.pendingMutations, mutation],
+  const nextSnap = await invoke<VikunjaSnapshot>('enqueue_vikunja_delete', {
+    taskId,
+    mutation,
   });
-  await invoke('dispatch_vikunja_mutation', { mutation });
+  useSyncStore.getState().setSnapshot(nextSnap);
 }
 
 export async function createNewVikunjaLabel(title: string): Promise<VikunjaLabel | null> {
   const auth = await getAuthorizedContext();
   if (!auth) return null;
   const created = await apiCreateLabel(auth.ctx, title);
-  const snap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
-  await persistSnapshot({
-    ...snap,
-    labels: [...snap.labels, created],
-  });
+  const nextSnap = await invoke<VikunjaSnapshot>('append_vikunja_label', { label: created });
+  useSyncStore.getState().setSnapshot(nextSnap);
   return created;
 }
 

@@ -1,8 +1,9 @@
 use crate::desktop_embed::{
-    attach_to_desktop_on_main_thread, evaluate_window_edge_dock, is_foreground_owned_by,
-    is_widget_busy_for_bounds, native_start_move_drag, native_start_resize_drag,
-    set_native_interaction_config, set_pinned_state, set_widget_edge_hide,
-    set_widget_popup_open, set_window_visibility_controlled, NativeInteractionConfig,
+    attach_to_desktop_on_main_thread, evaluate_window_edge_dock, find_snapped_widget_cluster,
+    is_foreground_owned_by, is_widget_busy_for_bounds, native_start_move_drag,
+    native_start_resize_drag, set_native_interaction_config, set_pinned_state,
+    set_widget_edge_hide, set_widget_edge_hide_only, set_widget_popup_open, set_widget_snap_group,
+    set_window_visibility_controlled, NativeInteractionConfig,
 };
 use crate::vibrancy::{apply_backdrop_on_main_thread, apply_backdrop, BackdropEffect};
 use serde::{Deserialize, Serialize};
@@ -198,6 +199,8 @@ pub struct WidgetInstanceConfig {
     pub visible: bool,
     #[serde(default = "default_visible")]
     pub edge_hide_enabled: bool,
+    #[serde(default)]
+    pub snap_group_id: Option<String>,
 }
 
 fn default_visible() -> bool {
@@ -299,6 +302,8 @@ pub struct GeneralConfig {
     pub default_priority: u8,
     #[serde(default = "default_create_trigger_mode")]
     pub create_trigger_mode: String,
+    #[serde(default)]
+    pub quick_add_open_details: bool,
 }
 
 impl Default for GeneralConfig {
@@ -313,6 +318,7 @@ impl Default for GeneralConfig {
             default_due_time: default_due_time_str(),
             default_priority: 0,
             create_trigger_mode: default_create_trigger_mode(),
+            quick_add_open_details: false,
         }
     }
 }
@@ -349,6 +355,8 @@ pub struct PersistedLayoutState {
     pub weather_config: WeatherConfig,
     #[serde(default)]
     pub general_config: GeneralConfig,
+    #[serde(default)]
+    pub project_colors: HashMap<String, String>,
 }
 
 impl Default for PersistedLayoutState {
@@ -374,6 +382,7 @@ impl Default for PersistedLayoutState {
                 custom_theme: None,
                 visible: true,
                 edge_hide_enabled: true,
+                snap_group_id: None,
             }],
             custom_presets: Vec::new(),
             default_reminder_offsets: Vec::new(),
@@ -382,6 +391,7 @@ impl Default for PersistedLayoutState {
             editor_title_wrap: true,
             weather_config: WeatherConfig::default(),
             general_config: GeneralConfig::default(),
+            project_colors: HashMap::new(),
         }
     }
 }
@@ -626,6 +636,7 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
     let theme = state.effective_theme_for(&config.id);
     let pinned = config.pinned_to_desktop;
     let widget_edge_hide = config.edge_hide_enabled;
+    let snap_group_id = config.snap_group_id.clone();
     let should_show = config.visible;
     let win_for_main = window.clone();
     let app_handle = app.clone();
@@ -635,6 +646,7 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
 
     let _ = window.run_on_main_thread(move || {
         let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
+        set_widget_snap_group(&wid_for_main, snap_group_id.clone());
         apply_backdrop_on_main_thread(
             &win_for_main,
             theme.backdrop,
@@ -645,6 +657,7 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
         if should_show {
             let _ = win_for_main.show();
             let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
+            set_widget_snap_group(&wid_for_main, snap_group_id);
             evaluate_window_edge_dock(&app_for_main, &wid_for_main);
         }
     });
@@ -715,8 +728,27 @@ pub fn restore_all_widgets(app: &AppHandle) {
         guard.map(|g| g.widgets.clone()).unwrap_or_default()
     };
 
-    for cfg in configs {
-        let _ = spawn_widget_window(app, &cfg);
+    let mut group_leaders: Vec<String> = Vec::new();
+    let mut seen_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for cfg in &configs {
+        let _ = spawn_widget_window(app, cfg);
+        if cfg.visible {
+            if let Some(ref gid) = cfg.snap_group_id {
+                if seen_groups.insert(gid.clone()) {
+                    group_leaders.push(cfg.id.clone());
+                }
+            }
+        }
+    }
+
+    if !group_leaders.is_empty() {
+        let app_c = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            for wid in group_leaders {
+                evaluate_window_edge_dock(&app_c, &wid);
+            }
+        });
     }
 }
 
@@ -756,6 +788,7 @@ pub fn create_new_widget(app: &AppHandle, view_mode: ViewMode) -> Result<WidgetI
             custom_theme: None,
             visible: true,
             edge_hide_enabled: true,
+            snap_group_id: None,
         };
         guard.widgets.push(cfg.clone());
         cfg
@@ -895,6 +928,7 @@ pub fn reset_all_widgets_to_center(app: &AppHandle) {
                 w.bounds.x = start_x + offset;
                 w.bounds.y = start_y + offset;
                 w.visible = true;
+                w.snap_group_id = None;
                 res.push((
                     w.id.clone(),
                     w.bounds.x,
@@ -911,6 +945,7 @@ pub fn reset_all_widgets_to_center(app: &AppHandle) {
     state.save_layout();
 
     for (id, x, y, w, h, pinned, eh) in updated {
+        set_widget_snap_group(&id, None);
         if let Some(win) = app.get_webview_window(&id) {
             let _ = set_window_visibility_controlled(&win, true);
             let _ = win.set_position(Position::Logical(LogicalPosition::new(x, y)));
@@ -1004,6 +1039,7 @@ fn apply_widget_config_internal(
     let state = app.state::<WindowManagerState>();
     let mut prev_pinned = config.pinned_to_desktop;
     let mut prev_edge_hide = config.edge_hide_enabled;
+    let mut synced_group_members: Vec<String> = Vec::new();
     {
         let mut guard = state
             .layout
@@ -1016,15 +1052,35 @@ fn apply_widget_config_internal(
         } else {
             guard.widgets.push(config.clone());
         }
+
+        // 若该浮窗处于磁吸绑定组中，贴边自动隐藏开关在组内同步生效
+        if prev_edge_hide != config.edge_hide_enabled {
+            if let Some(ref gid) = config.snap_group_id {
+                for w in &mut guard.widgets {
+                    if w.snap_group_id.as_deref() == Some(gid.as_str()) {
+                        w.edge_hide_enabled = config.edge_hide_enabled;
+                        synced_group_members.push(w.id.clone());
+                    }
+                }
+            }
+        }
     }
     if persist {
         state.save_layout();
     }
 
+    set_widget_snap_group(&config.id, config.snap_group_id.clone());
+
+    if !synced_group_members.is_empty() {
+        for mid in &synced_group_members {
+            set_widget_edge_hide_only(mid, config.edge_hide_enabled);
+        }
+    }
+
     if let Some(win) = app.get_webview_window(&config.id) {
         if prev_pinned != config.pinned_to_desktop {
             let _ = set_pinned_state(&win, config.pinned_to_desktop, config.edge_hide_enabled);
-        } else if prev_edge_hide != config.edge_hide_enabled {
+        } else if prev_edge_hide != config.edge_hide_enabled && synced_group_members.is_empty() {
             set_widget_edge_hide(app, &config.id, config.edge_hide_enabled);
         }
         let (min_w, min_h) = min_size_for_mode(config.view_mode);
@@ -1097,17 +1153,47 @@ pub fn close_widget_window(app: AppHandle, widget_id: String) -> Result<(), Stri
         return hide_widget_window(app, widget_id);
     }
 
-    {
+    let released_ids: Vec<String> = {
         let mut guard = state
             .layout
             .lock()
             .map_err(|_| "Layout mutex poisoned".to_string())?;
+        let old_group = guard
+            .widgets
+            .iter()
+            .find(|w| w.id == widget_id)
+            .and_then(|w| w.snap_group_id.clone());
         guard.widgets.retain(|w| w.id != widget_id);
-    }
+
+        let mut released = Vec::new();
+        if let Some(gid) = old_group {
+            let remaining = guard
+                .widgets
+                .iter()
+                .filter(|w| w.snap_group_id.as_deref() == Some(gid.as_str()))
+                .count();
+            if remaining <= 1 {
+                for w in &mut guard.widgets {
+                    if w.snap_group_id.as_deref() == Some(gid.as_str()) {
+                        w.snap_group_id = None;
+                        released.push(w.id.clone());
+                    }
+                }
+            }
+        }
+        released
+    };
     state.save_layout();
+
+    for rid in &released_ids {
+        set_widget_snap_group(rid, None);
+    }
 
     if let Some(win) = app.get_webview_window(&widget_id) {
         let _ = win.close();
+    }
+    for rid in &released_ids {
+        evaluate_window_edge_dock(&app, rid);
     }
     ensure_sync_leader(&app);
     broadcast_layout(&app);
@@ -1145,9 +1231,18 @@ pub fn begin_interactive_move_resize(app: AppHandle, widget_id: String) -> Resul
 }
 
 pub fn finalize_window_move_resize(app: &AppHandle, widget_id: &str) {
-    if let Some(win) = app.get_webview_window(widget_id) {
-        sync_window_bounds(app, &win, widget_id);
-        evaluate_window_edge_dock(app, widget_id);
+    finalize_group_move_resize(app, &[widget_id.to_string()]);
+}
+
+pub fn finalize_group_move_resize(app: &AppHandle, widget_ids: &[String]) {
+    for wid in widget_ids {
+        if let Some(win) = app.get_webview_window(wid) {
+            sync_window_bounds(app, &win, wid);
+        }
+    }
+    broadcast_layout(app);
+    if let Some(first_id) = widget_ids.first() {
+        evaluate_window_edge_dock(app, first_id);
     }
 }
 
@@ -1304,6 +1399,7 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
         } else {
             "click_selected".to_string()
         },
+        quick_add_open_details: general_config.quick_add_open_details,
     };
     set_native_interaction_config(sanitized.to_native_interaction());
 
@@ -1319,6 +1415,124 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
     state.save_layout();
     for id in ids {
         evaluate_window_edge_dock(&app, &id);
+    }
+    broadcast_layout(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_project_colors(
+    app: AppHandle,
+    project_colors: HashMap<String, String>,
+) -> Result<(), String> {
+    let state = app.state::<WindowManagerState>();
+    {
+        let mut guard = state
+            .layout
+            .lock()
+            .map_err(|_| "Layout mutex poisoned".to_string())?;
+        guard.project_colors = project_colors;
+    }
+    state.save_layout();
+    broadcast_layout(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn bind_snapped_widgets(app: AppHandle, widget_id: String) -> Result<Vec<String>, String> {
+    let cluster = find_snapped_widget_cluster(&widget_id);
+    if cluster.len() < 2 {
+        return Err("未检测到磁吸相邻的视图".to_string());
+    }
+
+    let state = app.state::<WindowManagerState>();
+    let (group_id, synced_edge_hide) = {
+        let mut guard = state
+            .layout
+            .lock()
+            .map_err(|_| "Layout mutex poisoned".to_string())?;
+
+        let existing_gid = guard
+            .widgets
+            .iter()
+            .filter(|w| cluster.contains(&w.id))
+            .find_map(|w| w.snap_group_id.clone());
+        let gid = existing_gid
+            .unwrap_or_else(|| format!("snap-group-{}", chrono::Utc::now().timestamp_millis()));
+
+        let trigger_edge_hide = guard
+            .widgets
+            .iter()
+            .find(|w| w.id == widget_id)
+            .map(|w| w.edge_hide_enabled)
+            .unwrap_or(true);
+
+        for w in &mut guard.widgets {
+            if cluster.contains(&w.id) {
+                w.snap_group_id = Some(gid.clone());
+                w.edge_hide_enabled = trigger_edge_hide;
+            }
+        }
+        (gid, trigger_edge_hide)
+    };
+    state.save_layout();
+
+    for member_id in &cluster {
+        set_widget_snap_group(member_id, Some(group_id.clone()));
+        set_widget_edge_hide_only(member_id, synced_edge_hide);
+    }
+    evaluate_window_edge_dock(&app, &widget_id);
+    broadcast_layout(&app);
+    Ok(cluster)
+}
+
+#[tauri::command]
+pub fn unbind_widget_group(app: AppHandle, widget_id: String) -> Result<(), String> {
+    let state = app.state::<WindowManagerState>();
+    let affected: Vec<String> = {
+        let mut guard = state
+            .layout
+            .lock()
+            .map_err(|_| "Layout mutex poisoned".to_string())?;
+
+        let old_gid = guard
+            .widgets
+            .iter()
+            .find(|w| w.id == widget_id)
+            .and_then(|w| w.snap_group_id.clone());
+
+        let mut changed = Vec::new();
+        if let Some(w) = guard.widgets.iter_mut().find(|w| w.id == widget_id) {
+            if w.snap_group_id.is_some() {
+                w.snap_group_id = None;
+                changed.push(w.id.clone());
+            }
+        }
+
+        if let Some(gid) = old_gid {
+            let remaining = guard
+                .widgets
+                .iter()
+                .filter(|w| w.snap_group_id.as_deref() == Some(gid.as_str()))
+                .count();
+            if remaining <= 1 {
+                for w in &mut guard.widgets {
+                    if w.snap_group_id.as_deref() == Some(gid.as_str()) {
+                        w.snap_group_id = None;
+                        changed.push(w.id.clone());
+                    }
+                }
+            }
+        }
+        changed
+    };
+    state.save_layout();
+
+    for wid in &affected {
+        set_widget_snap_group(wid, None);
+    }
+    for wid in &affected {
+        evaluate_window_edge_dock(&app, wid);
     }
     broadcast_layout(&app);
     Ok(())
@@ -1595,7 +1809,7 @@ pub async fn toggle_filter_popover(
         *guard = Some(payload.clone());
     }
 
-    let (fw, fh) = (284.0, 444.0);
+    let (fw, fh) = (292.0, 476.0);
     let (pos_x, pos_y) = compute_filter_position(&app, &payload, fw, fh);
 
     if let Some(existing) = app.get_webview_window(FILTER_WINDOW_LABEL) {

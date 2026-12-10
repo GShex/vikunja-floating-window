@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ChevronLeft,
   ChevronRight,
+  Link2,
   MoreVertical,
   PanelRightClose,
   Pin,
@@ -27,6 +28,9 @@ interface WidgetHeaderProps {
   weatherConfig: WeatherConfig;
   showWeather: boolean;
   globalEdgeHideEnabled: boolean;
+  isBound: boolean;
+  hasSnappedNeighbor: boolean;
+  onToggleSnapBind: () => void;
   onToggleWidgetEdgeHide: (enabled: boolean) => void;
   onHideWidgetWeather: () => void;
   onUpdateWeatherConfig: (next: WeatherConfig) => void;
@@ -44,6 +48,9 @@ export const WidgetHeader: React.FC<WidgetHeaderProps> = ({
   weatherConfig,
   showWeather,
   globalEdgeHideEnabled,
+  isBound,
+  hasSnappedNeighbor,
+  onToggleSnapBind,
   onToggleWidgetEdgeHide,
   onHideWidgetWeather,
   onUpdateWeatherConfig,
@@ -314,6 +321,21 @@ export const WidgetHeader: React.FC<WidgetHeaderProps> = ({
               </>
             )}
           </div>
+        )}
+
+        {(isBound || hasSnappedNeighbor) && (
+          <button
+            type="button"
+            onClick={onToggleSnapBind}
+            className={`rounded p-1.5 transition ${
+              isBound
+                ? 'accent-soft-active border'
+                : 'opacity-65 hover:bg-white/15 hover:opacity-100'
+            }`}
+            title={isBound ? '已绑定吸附视图（点击解除）' : '绑定已磁吸相邻的视图'}
+          >
+            <Link2 className="h-3.5 w-3.5" />
+          </button>
         )}
 
         <button

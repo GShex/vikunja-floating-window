@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -85,6 +85,7 @@ pub struct EmbedState {
     pub widget_id: String,
     pub pinned: bool,
     pub widget_edge_hide: bool,
+    pub snap_group_id: Option<String>,
     pub allow_hide: bool,
     pub subclassed: bool,
     pub is_moving_sizing: bool,
@@ -94,6 +95,8 @@ pub struct EmbedState {
     pub dock_animating: bool,
     pub expanded_rect: Option<(i32, i32, i32, i32)>,
     pub drag_anchor: Option<(i32, i32, i32, i32, i32, i32)>,
+    /// 绑定组整体拖动时，同组其他窗口相对当前窗口的偏移与尺寸：(hwnd_key, off_x, off_y, width, height)
+    pub group_drag_siblings: Vec<(isize, i32, i32, i32, i32)>,
     pub last_hover_ms: u64,
 }
 
@@ -141,15 +144,123 @@ pub fn is_widget_busy_for_bounds(widget_id: &str) -> bool {
 
 pub fn set_widget_popup_open(widget_id: &str, open: bool) {
     if let Ok(mut map) = state_map().lock() {
+        let mut group_id: Option<String> = None;
         for st in map.values_mut() {
             if st.widget_id == widget_id {
                 st.popup_open = open;
                 if open {
                     st.last_hover_ms = now_ms();
                 }
+                group_id = st.snap_group_id.clone();
+            }
+        }
+        if open {
+            if let Some(gid) = group_id {
+                let ts = now_ms();
+                for st in map.values_mut() {
+                    if st.snap_group_id.as_deref() == Some(gid.as_str()) {
+                        st.last_hover_ms = ts;
+                    }
+                }
             }
         }
     }
+}
+
+pub fn set_widget_snap_group(widget_id: &str, snap_group_id: Option<String>) {
+    if let Ok(mut map) = state_map().lock() {
+        for st in map.values_mut() {
+            if st.widget_id == widget_id {
+                st.snap_group_id = snap_group_id.clone();
+            }
+        }
+    }
+}
+
+pub fn set_widget_edge_hide_only(widget_id: &str, enabled: bool) {
+    if let Ok(mut map) = state_map().lock() {
+        for st in map.values_mut() {
+            if st.widget_id == widget_id {
+                st.widget_edge_hide = enabled;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn find_snapped_widget_cluster(widget_id: &str) -> Vec<String> {
+    let cfg = get_native_interaction_config();
+    let entries: Vec<(isize, String, Option<String>)> = state_map()
+        .lock()
+        .ok()
+        .map(|map| {
+            map.iter()
+                .filter(|(_, st)| !st.dock_collapsed && !st.dock_animating)
+                .map(|(&k, st)| (k, st.widget_id.clone(), st.snap_group_id.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut rects: HashMap<String, (RECT, f32, Option<String>)> = HashMap::new();
+    unsafe {
+        for (k, wid, gid) in entries {
+            let hwnd = HWND(k as *mut c_void);
+            if IsWindowVisible(hwnd).as_bool() {
+                let mut r = RECT::default();
+                if GetWindowRect(hwnd, &mut r).is_ok() {
+                    let scale = window_dpi_scale(hwnd);
+                    rects.insert(wid, (r, scale, gid));
+                }
+            }
+        }
+    }
+
+    if !rects.contains_key(widget_id) {
+        return vec![widget_id.to_string()];
+    }
+
+    let is_adjacent = |a: &RECT, b: &RECT, scale: f32| -> bool {
+        let tol = (((cfg.magnetic_snap_gap_px + 14) as f32) * scale)
+            .round()
+            .max(16.0) as i32;
+        let min_overlap = (24.0 * scale).round() as i32;
+        let v_overlap = a.bottom.min(b.bottom) - a.top.max(b.top);
+        let h_overlap = a.right.min(b.right) - a.left.max(b.left);
+
+        let horiz_touch = ((a.right - b.left).abs() <= tol || (b.right - a.left).abs() <= tol)
+            && v_overlap >= min_overlap;
+        let vert_touch = ((a.bottom - b.top).abs() <= tol || (b.bottom - a.top).abs() <= tol)
+            && h_overlap >= min_overlap;
+        horiz_touch || vert_touch
+    };
+
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    visited.insert(widget_id.to_string());
+    queue.push_back(widget_id.to_string());
+
+    while let Some(cur_id) = queue.pop_front() {
+        let Some((cur_rect, cur_scale, cur_gid)) = rects.get(&cur_id).cloned() else {
+            continue;
+        };
+        for (other_id, (other_rect, _, other_gid)) in &rects {
+            if visited.contains(other_id) {
+                continue;
+            }
+            let same_group = cur_gid.is_some() && cur_gid == *other_gid;
+            if same_group || is_adjacent(&cur_rect, other_rect, cur_scale) {
+                visited.insert(other_id.clone());
+                queue.push_back(other_id.clone());
+            }
+        }
+    }
+
+    visited.into_iter().collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn find_snapped_widget_cluster(widget_id: &str) -> Vec<String> {
+    vec![widget_id.to_string()]
 }
 
 #[cfg(target_os = "windows")]
@@ -185,7 +296,6 @@ pub fn native_start_move_drag(window: &WebviewWindow) -> Result<(), String> {
     window
         .run_on_main_thread(move || unsafe {
             if let Ok(hwnd) = raw_hwnd_from_window(&win_c) {
-                // 去除 WS_THICKFRAME 与 WS_MAXIMIZEBOX，彻底禁止触发 Windows Aero Snap 半屏/全屏贴靠
                 let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
                 let stripped = style
                     & !(WS_THICKFRAME.0 as isize)
@@ -252,14 +362,9 @@ pub fn native_start_resize_drag(window: &WebviewWindow, direction: &str) -> Resu
 pub fn native_start_resize_drag(_window: &WebviewWindow, _direction: &str) -> Result<(), String> {
     Ok(())
 }
+
 pub fn set_widget_edge_hide(app: &AppHandle, widget_id: &str, enabled: bool) {
-    if let Ok(mut map) = state_map().lock() {
-        for st in map.values_mut() {
-            if st.widget_id == widget_id {
-                st.widget_edge_hide = enabled;
-            }
-        }
-    }
+    set_widget_edge_hide_only(widget_id, enabled);
     evaluate_window_edge_dock(app, widget_id);
 }
 
@@ -327,14 +432,22 @@ fn has_neighbor_monitor_outside(mon: RECT, edge: DockEdge) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn collect_other_widget_rects(self_hwnd: HWND) -> Vec<RECT> {
+fn collect_other_widget_rects(self_hwnd: HWND, exclude_group: Option<&str>) -> Vec<RECT> {
     let other_keys: Vec<isize> = state_map()
         .lock()
         .ok()
         .map(|map| {
             map.iter()
                 .filter(|(&k, st)| {
-                    k != (self_hwnd.0 as isize) && !st.dock_collapsed && !st.dock_animating
+                    if k == (self_hwnd.0 as isize) || st.dock_collapsed || st.dock_animating {
+                        return false;
+                    }
+                    if let Some(gid) = exclude_group {
+                        if st.snap_group_id.as_deref() == Some(gid) {
+                            return false;
+                        }
+                    }
+                    true
                 })
                 .map(|(&k, _)| k)
                 .collect()
@@ -431,7 +544,50 @@ unsafe extern "system" fn desktop_subclass_proc(
             let mut wr = RECT::default();
             let has_pt = GetCursorPos(&mut pt).is_ok();
             let has_rect = GetWindowRect(hwnd, &mut wr).is_ok();
+
+            let sibling_keys: Vec<isize> = state_map()
+                .lock()
+                .ok()
+                .and_then(|map| {
+                    let gid = map.get(&key).and_then(|st| st.snap_group_id.clone())?;
+                    Some(
+                        map.iter()
+                            .filter(|(&k, st)| {
+                                k != key && st.snap_group_id.as_deref() == Some(gid.as_str())
+                            })
+                            .map(|(&k, _)| k)
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default();
+
+            let mut sibling_offsets: Vec<(isize, i32, i32, i32, i32)> = Vec::new();
+            if has_rect {
+                for sk in &sibling_keys {
+                    let s_hwnd = HWND(*sk as *mut c_void);
+                    if IsWindowVisible(s_hwnd).as_bool() {
+                        let mut sr = RECT::default();
+                        if GetWindowRect(s_hwnd, &mut sr).is_ok() {
+                            sibling_offsets.push((
+                                *sk,
+                                sr.left - wr.left,
+                                sr.top - wr.top,
+                                sr.right - sr.left,
+                                sr.bottom - sr.top,
+                            ));
+                        }
+                    }
+                }
+            }
+
             if let Ok(mut map) = state_map().lock() {
+                for &(sk, _, _, _, _) in &sibling_offsets {
+                    if let Some(sst) = map.get_mut(&sk) {
+                        sst.is_moving_sizing = true;
+                        sst.dock_collapsed = false;
+                        sst.dock_animating = false;
+                    }
+                }
                 if let Some(st) = map.get_mut(&key) {
                     st.is_moving_sizing = true;
                     st.dock_collapsed = false;
@@ -441,28 +597,44 @@ unsafe extern "system" fn desktop_subclass_proc(
                     } else {
                         None
                     };
+                    st.group_drag_siblings = sibling_offsets;
                 }
             }
         }
         WM_EXITSIZEMOVE => {
-            let wid_opt = if let Ok(mut map) = state_map().lock() {
+            let affected_wids: Vec<String> = if let Ok(mut map) = state_map().lock() {
+                let mut ids = Vec::new();
+                let sib_keys: Vec<isize> = map
+                    .get(&key)
+                    .map(|st| st.group_drag_siblings.iter().map(|s| s.0).collect())
+                    .unwrap_or_default();
+
                 if let Some(st) = map.get_mut(&key) {
                     st.is_moving_sizing = false;
                     st.drag_anchor = None;
+                    st.group_drag_siblings.clear();
                     st.last_hover_ms = now_ms();
-                    Some(st.widget_id.clone())
-                } else {
-                    None
+                    ids.push(st.widget_id.clone());
                 }
+                for sk in sib_keys {
+                    if let Some(sst) = map.get_mut(&sk) {
+                        sst.is_moving_sizing = false;
+                        sst.last_hover_ms = now_ms();
+                        ids.push(sst.widget_id.clone());
+                    }
+                }
+                ids
             } else {
-                None
+                vec![]
             };
 
-            if let (Some(wid), Some(app)) = (wid_opt, APP_HANDLE_CELL.get().cloned()) {
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(16)).await;
-                    crate::window_manager::finalize_window_move_resize(&app, &wid);
-                });
+            if !affected_wids.is_empty() {
+                if let Some(app) = APP_HANDLE_CELL.get().cloned() {
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(16)).await;
+                        crate::window_manager::finalize_group_move_resize(&app, &affected_wids);
+                    });
+                }
             }
         }
         WM_MOVING => {
@@ -471,7 +643,7 @@ unsafe extern "system" fn desktop_subclass_proc(
                 let mut pt = POINT::default();
                 let has_pt = GetCursorPos(&mut pt).is_ok();
 
-                let (anchor_opt, widget_edge_hide) = state_map()
+                let (anchor_opt, widget_edge_hide, snap_group_id, siblings) = state_map()
                     .lock()
                     .ok()
                     .and_then(|mut map| {
@@ -486,12 +658,16 @@ unsafe extern "system" fn desktop_subclass_proc(
                                     rect.bottom,
                                 ));
                             }
-                            (st.drag_anchor, st.widget_edge_hide)
+                            (
+                                st.drag_anchor,
+                                st.widget_edge_hide,
+                                st.snap_group_id.clone(),
+                                st.group_drag_siblings.clone(),
+                            )
                         })
                     })
-                    .unwrap_or((None, true));
+                    .unwrap_or((None, true, None, Vec::new()));
 
-                // 先以鼠标总位移还原无磁吸的真实位置，彻底杜绝高频鼠标轮询被吸附死锁
                 let mut applied_raw = false;
                 if let (Some((scx, scy, sl, st_top, sr, sb)), true) = (anchor_opt, has_pt) {
                     let w = sr - sl;
@@ -519,43 +695,53 @@ unsafe extern "system" fn desktop_subclass_proc(
                     let mut best_dx: Option<i32> = None;
                     let mut best_dy: Option<i32> = None;
 
+                    // 计算整组外包框（单窗时即自身）
+                    let mut g_min_x = rect.left;
+                    let mut g_min_y = rect.top;
+                    let mut g_max_x = rect.right;
+                    let mut g_max_y = rect.bottom;
+                    for &(_, ox, oy, sw, sh) in &siblings {
+                        g_min_x = g_min_x.min(rect.left + ox);
+                        g_min_y = g_min_y.min(rect.top + oy);
+                        g_max_x = g_max_x.max(rect.left + ox + sw);
+                        g_max_y = g_max_y.max(rect.top + oy + sh);
+                    }
+                    let gw = g_max_x - g_min_x;
+                    let gh = g_max_y - g_min_y;
+
                     if cfg.magnetic_snap_enabled {
-                        let others = collect_other_widget_rects(hwnd);
+                        let others = collect_other_widget_rects(hwnd, snap_group_id.as_deref());
                         let near_band = snap_px * 5;
                         for o in others {
-                            let y_close = rect.bottom >= o.top - near_band
-                                && rect.top <= o.bottom + near_band;
-                            let x_close = rect.right >= o.left - near_band
-                                && rect.left <= o.right + near_band;
+                            let y_close = g_max_y >= o.top - near_band
+                                && g_min_y <= o.bottom + near_band;
+                            let x_close = g_max_x >= o.left - near_band
+                                && g_min_x <= o.right + near_band;
 
                             if y_close {
-                                consider_snap(&mut best_dx, (o.right + gap_px) - rect.left, snap_px);
+                                consider_snap(&mut best_dx, (o.right + gap_px) - g_min_x, snap_px);
                                 consider_snap(
                                     &mut best_dx,
-                                    (o.left - gap_px - w) - rect.left,
+                                    (o.left - gap_px - gw) - g_min_x,
                                     snap_px,
                                 );
-                                consider_snap(&mut best_dx, o.left - rect.left, snap_px);
-                                consider_snap(&mut best_dx, (o.right - w) - rect.left, snap_px);
-                                let center_x = ((o.left + o.right) - w) / 2;
-                                consider_snap(&mut best_dx, center_x - rect.left, snap_px);
+                                consider_snap(&mut best_dx, o.left - g_min_x, snap_px);
+                                consider_snap(&mut best_dx, (o.right - gw) - g_min_x, snap_px);
+                                let center_x = ((o.left + o.right) - gw) / 2;
+                                consider_snap(&mut best_dx, center_x - g_min_x, snap_px);
                             }
 
                             if x_close {
+                                consider_snap(&mut best_dy, (o.bottom + gap_px) - g_min_y, snap_px);
                                 consider_snap(
                                     &mut best_dy,
-                                    (o.bottom + gap_px) - rect.top,
+                                    (o.top - gap_px - gh) - g_min_y,
                                     snap_px,
                                 );
-                                consider_snap(
-                                    &mut best_dy,
-                                    (o.top - gap_px - h) - rect.top,
-                                    snap_px,
-                                );
-                                consider_snap(&mut best_dy, o.top - rect.top, snap_px);
-                                consider_snap(&mut best_dy, (o.bottom - h) - rect.top, snap_px);
-                                let center_y = ((o.top + o.bottom) - h) / 2;
-                                consider_snap(&mut best_dy, center_y - rect.top, snap_px);
+                                consider_snap(&mut best_dy, o.top - g_min_y, snap_px);
+                                consider_snap(&mut best_dy, (o.bottom - gh) - g_min_y, snap_px);
+                                let center_y = ((o.top + o.bottom) - gh) / 2;
+                                consider_snap(&mut best_dy, center_y - g_min_y, snap_px);
                             }
                         }
                     }
@@ -566,18 +752,18 @@ unsafe extern "system" fn desktop_subclass_proc(
                         } else {
                             (14.0 * scale).round() as i32
                         };
-                        consider_snap(&mut best_dx, rc_work.left - rect.left, edge_thresh);
-                        consider_snap(&mut best_dx, (rc_work.right - w) - rect.left, edge_thresh);
-                        consider_snap(&mut best_dy, rc_work.top - rect.top, edge_thresh);
-                        consider_snap(&mut best_dy, (rc_work.bottom - h) - rect.top, edge_thresh);
+                        consider_snap(&mut best_dx, rc_work.left - g_min_x, edge_thresh);
+                        consider_snap(&mut best_dx, (rc_work.right - gw) - g_min_x, edge_thresh);
+                        consider_snap(&mut best_dy, rc_work.top - g_min_y, edge_thresh);
+                        consider_snap(&mut best_dy, (rc_work.bottom - gh) - g_min_y, edge_thresh);
 
                         if allow_edge {
-                            consider_snap(&mut best_dx, rc_mon.left - rect.left, edge_thresh);
-                            consider_snap(&mut best_dx, (rc_mon.right - w) - rect.left, edge_thresh);
-                            consider_snap(&mut best_dy, rc_mon.top - rect.top, edge_thresh);
+                            consider_snap(&mut best_dx, rc_mon.left - g_min_x, edge_thresh);
+                            consider_snap(&mut best_dx, (rc_mon.right - gw) - g_min_x, edge_thresh);
+                            consider_snap(&mut best_dy, rc_mon.top - g_min_y, edge_thresh);
                             consider_snap(
                                 &mut best_dy,
-                                (rc_mon.bottom - h) - rect.top,
+                                (rc_mon.bottom - gh) - g_min_y,
                                 edge_thresh,
                             );
                         }
@@ -591,6 +777,19 @@ unsafe extern "system" fn desktop_subclass_proc(
                         rect.top += dy;
                         rect.bottom = rect.top + h;
                     }
+                }
+
+                // 绑定组内其他视图同步跟随移动
+                for &(sk, ox, oy, _, _) in &siblings {
+                    let _ = SetWindowPos(
+                        HWND(sk as *mut c_void),
+                        HWND::default(),
+                        rect.left + ox,
+                        rect.top + oy,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                 }
 
                 if applied_raw {
@@ -607,7 +806,7 @@ unsafe extern "system" fn desktop_subclass_proc(
                     let mut pt = POINT::default();
                     let has_pt = GetCursorPos(&mut pt).is_ok();
 
-                    let anchor_opt = state_map()
+                    let (anchor_opt, snap_group_id) = state_map()
                         .lock()
                         .ok()
                         .and_then(|mut map| {
@@ -622,10 +821,10 @@ unsafe extern "system" fn desktop_subclass_proc(
                                         rect.bottom,
                                     ));
                                 }
-                                st.drag_anchor
+                                (st.drag_anchor, st.snap_group_id.clone())
                             })
                         })
-                        .flatten();
+                        .unwrap_or((None, None));
 
                     let resize_left = matches!(
                         edge_flag,
@@ -671,7 +870,7 @@ unsafe extern "system" fn desktop_subclass_proc(
                         .round()
                         .max(4.0) as i32;
                     let gap_px = ((cfg.magnetic_snap_gap_px as f32) * scale).round() as i32;
-                    let others = collect_other_widget_rects(hwnd);
+                    let others = collect_other_widget_rects(hwnd, snap_group_id.as_deref());
 
                     let mut snap_l: Option<i32> = None;
                     let mut snap_r: Option<i32> = None;
@@ -813,6 +1012,7 @@ pub fn attach_to_desktop_on_main_thread(
                 widget_id: widget_id.clone(),
                 pinned,
                 widget_edge_hide,
+                snap_group_id: None,
                 allow_hide: false,
                 subclassed: false,
                 is_moving_sizing: false,
@@ -822,6 +1022,7 @@ pub fn attach_to_desktop_on_main_thread(
                 dock_animating: false,
                 expanded_rect: None,
                 drag_anchor: None,
+                group_drag_siblings: Vec::new(),
                 last_hover_ms: now_ms(),
             });
             entry.widget_id = widget_id;
@@ -944,173 +1145,215 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
     };
     let key = hwnd.0 as isize;
 
-    let (widget_edge_hide, is_busy) = state_map()
-        .lock()
-        .ok()
-        .and_then(|m| {
-            m.get(&key).map(|st| {
-                (
-                    st.widget_edge_hide,
-                    st.dock_collapsed || st.dock_animating || st.is_moving_sizing,
-                )
-            })
-        })
-        .unwrap_or((true, false));
+    // 收集同一绑定组的所有成员（未绑定时仅含当前窗口）
+    let (members, effective_enabled, any_busy) = {
+        let Ok(map) = state_map().lock() else {
+            return;
+        };
+        let Some(self_st) = map.get(&key) else {
+            return;
+        };
+        let gid = self_st.snap_group_id.clone();
+        let list: Vec<(isize, String, bool, bool)> = if let Some(ref g) = gid {
+            map.iter()
+                .filter(|(_, st)| st.snap_group_id.as_deref() == Some(g.as_str()))
+                .map(|(&k, st)| {
+                    (
+                        k,
+                        st.widget_id.clone(),
+                        st.widget_edge_hide,
+                        st.dock_collapsed || st.dock_animating || st.is_moving_sizing,
+                    )
+                })
+                .collect()
+        } else {
+            vec![(
+                key,
+                self_st.widget_id.clone(),
+                self_st.widget_edge_hide,
+                self_st.dock_collapsed || self_st.dock_animating || self_st.is_moving_sizing,
+            )]
+        };
+        let eff = cfg.edge_hide_enabled && list.iter().all(|m| m.2);
+        let busy = list.iter().any(|m| m.3);
+        (list, eff, busy)
+    };
 
-    let effective_enabled = cfg.edge_hide_enabled && widget_edge_hide;
-
-    if is_busy && effective_enabled {
+    if any_busy && effective_enabled {
         return;
     }
 
     if !effective_enabled {
-        let restore_pos = {
-            let mut map = match state_map().lock() {
-                Ok(m) => m,
-                Err(_) => return,
-            };
-            if let Some(st) = map.get_mut(&key) {
-                let res = if st.dock_collapsed {
-                    st.expanded_rect
-                } else {
-                    None
-                };
-                st.docked_edge = None;
-                st.dock_collapsed = false;
-                st.dock_animating = false;
-                st.expanded_rect = None;
-                res
-            } else {
-                None
+        let mut restore_items: Vec<(isize, String, Option<(i32, i32, i32, i32)>)> = Vec::new();
+        if let Ok(mut map) = state_map().lock() {
+            for (mk, mwid, _, _) in &members {
+                if let Some(st) = map.get_mut(mk) {
+                    let res = if st.dock_collapsed {
+                        st.expanded_rect
+                    } else {
+                        None
+                    };
+                    st.docked_edge = None;
+                    st.dock_collapsed = false;
+                    st.dock_animating = false;
+                    st.expanded_rect = None;
+                    restore_items.push((*mk, mwid.clone(), res));
+                }
             }
-        };
-        if let Some((lx, ty, _, _)) = restore_pos {
+        }
+        let restore_move: Vec<(isize, i32, i32)> = restore_items
+            .iter()
+            .filter_map(|(mk, _, r)| r.map(|(lx, ty, _, _)| (*mk, lx, ty)))
+            .collect();
+        if !restore_move.is_empty() {
             let _ = window.run_on_main_thread(move || unsafe {
-                let hwnd = HWND(key as *mut c_void);
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND::default(),
-                    lx,
-                    ty,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                for (mk, lx, ty) in restore_move {
+                    let _ = SetWindowPos(
+                        HWND(mk as *mut c_void),
+                        HWND::default(),
+                        lx,
+                        ty,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
             });
         }
-        let _ = app.emit(
-            "widget:dock-state",
-            DockStatePayload {
-                widget_id: widget_id.to_string(),
-                edge: None,
-                collapsed: false,
-            },
-        );
+        for (_, mwid, _) in restore_items {
+            let _ = app.emit(
+                "widget:dock-state",
+                DockStatePayload {
+                    widget_id: mwid,
+                    edge: None,
+                    collapsed: false,
+                },
+            );
+        }
         return;
     }
 
     let app_clone = app.clone();
-    let wid = widget_id.to_string();
+    let member_keys: Vec<(isize, String)> =
+        members.into_iter().map(|(k, w, _, _)| (k, w)).collect();
     let _ = window.run_on_main_thread(move || unsafe {
-        let hwnd = HWND(key as *mut c_void);
-        if !IsWindowVisible(hwnd).as_bool() {
+        let mut vis_rects: Vec<(isize, String, RECT)> = Vec::new();
+        for (mk, mwid) in &member_keys {
+            let h = HWND(*mk as *mut c_void);
+            if !IsWindowVisible(h).as_bool() {
+                continue;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(h, &mut r).is_ok() {
+                vis_rects.push((*mk, mwid.clone(), r));
+            }
+        }
+        if vis_rects.is_empty() {
             return;
         }
-        let mut r = RECT::default();
-        if GetWindowRect(hwnd, &mut r).is_err() {
-            return;
-        }
-        let Some((mon, work)) = monitor_rects_for_hwnd(hwnd) else {
+
+        let primary_hwnd = HWND(vis_rects[0].0 as *mut c_void);
+        let Some((mon, work)) = monitor_rects_for_hwnd(primary_hwnd) else {
             return;
         };
-        let scale = window_dpi_scale(hwnd);
+        let scale = window_dpi_scale(primary_hwnd);
         let thresh = (18.0 * scale).round() as i32;
-        let w = r.right - r.left;
-        let h = r.bottom - r.top;
+
+        // 整组外包框
+        let mut g_left = i32::MAX;
+        let mut g_top = i32::MAX;
+        let mut g_right = i32::MIN;
+        let mut g_bottom = i32::MIN;
+        for (_, _, r) in &vis_rects {
+            g_left = g_left.min(r.left);
+            g_top = g_top.min(r.top);
+            g_right = g_right.max(r.right);
+            g_bottom = g_bottom.max(r.bottom);
+        }
 
         let left_eligible = (work.left - mon.left).abs() <= 4
             && !has_neighbor_monitor_outside(mon, DockEdge::Left)
-            && (r.left - mon.left).abs() <= thresh;
+            && (g_left - mon.left).abs() <= thresh;
         let right_eligible = (work.right - mon.right).abs() <= 4
             && !has_neighbor_monitor_outside(mon, DockEdge::Right)
-            && (mon.right - r.right).abs() <= thresh;
+            && (mon.right - g_right).abs() <= thresh;
         let top_eligible = (work.top - mon.top).abs() <= 4
             && !has_neighbor_monitor_outside(mon, DockEdge::Top)
-            && (r.top - mon.top).abs() <= thresh;
+            && (g_top - mon.top).abs() <= thresh;
         let bottom_eligible = (work.bottom - mon.bottom).abs() <= 4
             && !has_neighbor_monitor_outside(mon, DockEdge::Bottom)
-            && (mon.bottom - r.bottom).abs() <= thresh;
+            && (mon.bottom - g_bottom).abs() <= thresh;
 
         let mut candidates: Vec<(DockEdge, i32)> = Vec::new();
         if left_eligible {
-            candidates.push((DockEdge::Left, (r.left - mon.left).abs()));
+            candidates.push((DockEdge::Left, (g_left - mon.left).abs()));
         }
         if right_eligible {
-            candidates.push((DockEdge::Right, (mon.right - r.right).abs()));
+            candidates.push((DockEdge::Right, (mon.right - g_right).abs()));
         }
         if top_eligible {
-            candidates.push((DockEdge::Top, (r.top - mon.top).abs()));
+            candidates.push((DockEdge::Top, (g_top - mon.top).abs()));
         }
         if bottom_eligible {
-            candidates.push((DockEdge::Bottom, (mon.bottom - r.bottom).abs()));
+            candidates.push((DockEdge::Bottom, (mon.bottom - g_bottom).abs()));
         }
         candidates.sort_by_key(|c| c.1);
 
         let chosen_edge = candidates.first().map(|c| c.0);
-        let mut flushed = (r.left, r.top, r.right, r.bottom);
-        if let Some(edge) = chosen_edge {
-            match edge {
-                DockEdge::Left => {
-                    flushed.0 = mon.left;
-                    flushed.2 = mon.left + w;
-                }
-                DockEdge::Right => {
-                    flushed.0 = mon.right - w;
-                    flushed.2 = mon.right;
-                }
-                DockEdge::Top => {
-                    flushed.1 = mon.top;
-                    flushed.3 = mon.top + h;
-                }
-                DockEdge::Bottom => {
-                    flushed.1 = mon.bottom - h;
-                    flushed.3 = mon.bottom;
-                }
-            }
-            if flushed.0 != r.left || flushed.1 != r.top {
+        let (flush_dx, flush_dy) = match chosen_edge {
+            Some(DockEdge::Left) => (mon.left - g_left, 0),
+            Some(DockEdge::Right) => (mon.right - g_right, 0),
+            Some(DockEdge::Top) => (0, mon.top - g_top),
+            Some(DockEdge::Bottom) => (0, mon.bottom - g_bottom),
+            None => (0, 0),
+        };
+
+        let mut flushed_map: Vec<(isize, String, (i32, i32, i32, i32))> = Vec::new();
+        for (mk, mwid, r) in vis_rects {
+            let nl = r.left + flush_dx;
+            let nt = r.top + flush_dy;
+            let nr = r.right + flush_dx;
+            let nb = r.bottom + flush_dy;
+            if flush_dx != 0 || flush_dy != 0 {
                 let _ = SetWindowPos(
-                    hwnd,
+                    HWND(mk as *mut c_void),
                     HWND::default(),
-                    flushed.0,
-                    flushed.1,
+                    nl,
+                    nt,
                     0,
                     0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            flushed_map.push((mk, mwid, (nl, nt, nr, nb)));
         }
 
+        let ts = now_ms();
         if let Ok(mut map) = state_map().lock() {
-            if let Some(st) = map.get_mut(&key) {
-                st.docked_edge = chosen_edge;
-                st.dock_collapsed = false;
-                st.expanded_rect = if chosen_edge.is_some() {
-                    Some(flushed)
-                } else {
-                    None
-                };
-                st.last_hover_ms = now_ms();
+            for (mk, _, flushed) in &flushed_map {
+                if let Some(st) = map.get_mut(mk) {
+                    st.docked_edge = chosen_edge;
+                    st.dock_collapsed = false;
+                    st.expanded_rect = if chosen_edge.is_some() {
+                        Some(*flushed)
+                    } else {
+                        None
+                    };
+                    st.last_hover_ms = ts;
+                }
             }
         }
 
-        let _ = app_clone.emit(
-            "widget:dock-state",
-            DockStatePayload {
-                widget_id: wid,
-                edge: chosen_edge,
-                collapsed: false,
-            },
-        );
+        for (_, mwid, _) in flushed_map {
+            let _ = app_clone.emit(
+                "widget:dock-state",
+                DockStatePayload {
+                    widget_id: mwid,
+                    edge: chosen_edge,
+                    collapsed: false,
+                },
+            );
+        }
     });
 }
 
@@ -1141,69 +1384,105 @@ unsafe fn is_point_over_desktop_or_self(pt: POINT, our_pid: u32) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-async fn animate_window_position(
-    app: &AppHandle,
+struct GroupAnimItem {
     key: isize,
     widget_id: String,
-    edge: DockEdge,
     from_xy: (i32, i32),
     to_xy: (i32, i32),
+}
+
+#[cfg(target_os = "windows")]
+async fn animate_group_positions(
+    app: &AppHandle,
+    items: Vec<GroupAnimItem>,
+    edge: DockEdge,
     to_collapsed: bool,
 ) {
+    if items.is_empty() {
+        return;
+    }
+
     if !to_collapsed {
-        let _ = app.emit(
-            "widget:dock-state",
-            DockStatePayload {
-                widget_id: widget_id.clone(),
-                edge: Some(edge),
-                collapsed: false,
-            },
-        );
+        for item in &items {
+            let _ = app.emit(
+                "widget:dock-state",
+                DockStatePayload {
+                    widget_id: item.widget_id.clone(),
+                    edge: Some(edge),
+                    collapsed: false,
+                },
+            );
+        }
         tokio::time::sleep(Duration::from_millis(16)).await;
     }
+
+    let host_win = items
+        .iter()
+        .find_map(|it| app.get_webview_window(&it.widget_id));
 
     const STEPS: i32 = 16;
     for step in 1..=STEPS {
         let t = step as f32 / STEPS as f32;
         let eased = 1.0 - (1.0 - t).powi(3);
-        let nx = from_xy.0 + ((to_xy.0 - from_xy.0) as f32 * eased).round() as i32;
-        let ny = from_xy.1 + ((to_xy.1 - from_xy.1) as f32 * eased).round() as i32;
+        let step_moves: Vec<(isize, i32, i32)> = items
+            .iter()
+            .map(|it| {
+                let nx =
+                    it.from_xy.0 + ((it.to_xy.0 - it.from_xy.0) as f32 * eased).round() as i32;
+                let ny =
+                    it.from_xy.1 + ((it.to_xy.1 - it.from_xy.1) as f32 * eased).round() as i32;
+                (it.key, nx, ny)
+            })
+            .collect();
 
-        if let Some(win) = app.get_webview_window(&widget_id) {
+        if let Some(ref win) = host_win {
             let _ = win.run_on_main_thread(move || unsafe {
-                let hwnd = HWND(key as *mut c_void);
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND::default(),
-                    nx,
-                    ny,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                );
+                for (k, nx, ny) in step_moves {
+                    let _ = SetWindowPos(
+                        HWND(k as *mut c_void),
+                        HWND::default(),
+                        nx,
+                        ny,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                    );
+                }
             });
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
+    let ts = now_ms();
     if let Ok(mut map) = state_map().lock() {
-        if let Some(st) = map.get_mut(&key) {
-            st.dock_animating = false;
-            st.dock_collapsed = to_collapsed;
-            st.last_hover_ms = now_ms();
+        for it in &items {
+            if let Some(st) = map.get_mut(&it.key) {
+                st.dock_animating = false;
+                st.dock_collapsed = to_collapsed;
+                st.last_hover_ms = ts;
+            }
         }
     }
 
     if to_collapsed {
-        let _ = app.emit(
-            "widget:dock-state",
-            DockStatePayload {
-                widget_id,
-                edge: Some(edge),
-                collapsed: true,
-            },
-        );
+        for it in items {
+            let _ = app.emit(
+                "widget:dock-state",
+                DockStatePayload {
+                    widget_id: it.widget_id,
+                    edge: Some(edge),
+                    collapsed: true,
+                },
+            );
+        }
     }
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum DockUnitKey {
+    Group(String),
+    Single(isize),
 }
 
 #[cfg(target_os = "windows")]
@@ -1230,14 +1509,26 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
             }
             let now = now_ms();
 
-            for (key, st) in snapshots {
-                if st.is_moving_sizing || st.dock_animating {
+            // 按绑定组聚合：同组视图作为一个整体一起隐藏和弹出
+            let mut units: HashMap<DockUnitKey, Vec<(isize, EmbedState)>> = HashMap::new();
+            for (k, st) in snapshots {
+                let ukey = match st.snap_group_id.clone() {
+                    Some(gid) => DockUnitKey::Group(gid),
+                    None => DockUnitKey::Single(k),
+                };
+                units.entry(ukey).or_default().push((k, st));
+            }
+
+            for (_ukey, members) in units {
+                if members.iter().any(|(_, st)| st.is_moving_sizing || st.dock_animating) {
                     continue;
                 }
-                let Some(edge) = st.docked_edge else {
+                let Some(edge) = members.iter().find_map(|(_, st)| st.docked_edge) else {
                     continue;
                 };
-                let (mon, cur_rect, scale) = {
+
+                let mut active: Vec<(isize, EmbedState, RECT, RECT, f32)> = Vec::new();
+                for (key, st) in members {
                     let hwnd = HWND(key as *mut c_void);
                     if !unsafe { IsWindowVisible(hwnd).as_bool() } {
                         continue;
@@ -1249,140 +1540,188 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                     if unsafe { GetWindowRect(hwnd, &mut cur_rect) }.is_err() {
                         continue;
                     }
-                    (mon, cur_rect, window_dpi_scale(hwnd))
-                };
+                    active.push((key, st, cur_rect, mon, window_dpi_scale(hwnd)));
+                }
+                if active.is_empty() {
+                    continue;
+                }
+
+                let mon = active[0].3;
+                let scale = active[0].4;
                 let peek_phys = ((cfg.edge_peek_px as f32) * scale).round().max(4.0) as i32;
-                let effective_edge_hide = cfg.edge_hide_enabled && st.widget_edge_hide;
+                let effective_edge_hide =
+                    cfg.edge_hide_enabled && active.iter().all(|(_, st, _, _, _)| st.widget_edge_hide);
+                let any_collapsed = active.iter().any(|(_, st, _, _, _)| st.dock_collapsed);
 
                 if !effective_edge_hide {
-                    if st.dock_collapsed {
-                        if let Some((ex, ey, _, _)) = st.expanded_rect {
+                    if any_collapsed {
+                        let anim_items: Vec<GroupAnimItem> = active
+                            .iter()
+                            .filter_map(|(k, st, cur, _, _)| {
+                                st.expanded_rect.map(|(ex, ey, _, _)| GroupAnimItem {
+                                    key: *k,
+                                    widget_id: st.widget_id.clone(),
+                                    from_xy: (cur.left, cur.top),
+                                    to_xy: (ex, ey),
+                                })
+                            })
+                            .collect();
+                        if !anim_items.is_empty() {
                             if let Ok(mut map) = state_map().lock() {
-                                if let Some(entry) = map.get_mut(&key) {
-                                    entry.dock_animating = true;
+                                for it in &anim_items {
+                                    if let Some(entry) = map.get_mut(&it.key) {
+                                        entry.dock_animating = true;
+                                    }
                                 }
                             }
                             let app_c = app.clone();
-                            let wid = st.widget_id.clone();
                             tauri::async_runtime::spawn(async move {
-                                animate_window_position(
-                                    &app_c,
-                                    key,
-                                    wid,
-                                    edge,
-                                    (cur_rect.left, cur_rect.top),
-                                    (ex, ey),
-                                    false,
-                                )
-                                .await;
+                                animate_group_positions(&app_c, anim_items, edge, false).await;
                             });
                         }
                     }
                     continue;
                 }
 
-                if st.dock_collapsed {
+                if any_collapsed {
                     let trigger_pad = (6.0 * scale).round() as i32;
-                    let (ex, ey, er, eb) = st.expanded_rect.unwrap_or((
-                        cur_rect.left,
-                        cur_rect.top,
-                        cur_rect.right,
-                        cur_rect.bottom,
-                    ));
+                    let mut g_left = i32::MAX;
+                    let mut g_top = i32::MAX;
+                    let mut g_right = i32::MIN;
+                    let mut g_bottom = i32::MIN;
+                    for (_, st, cur, _, _) in &active {
+                        let (ex, ey, er, eb) = st
+                            .expanded_rect
+                            .unwrap_or((cur.left, cur.top, cur.right, cur.bottom));
+                        g_left = g_left.min(ex);
+                        g_top = g_top.min(ey);
+                        g_right = g_right.max(er);
+                        g_bottom = g_bottom.max(eb);
+                    }
+
                     let in_trigger = match edge {
                         DockEdge::Left => {
                             pt.x >= mon.left
                                 && pt.x <= mon.left + peek_phys + trigger_pad
-                                && pt.y >= ey - trigger_pad
-                                && pt.y <= eb + trigger_pad
+                                && pt.y >= g_top - trigger_pad
+                                && pt.y <= g_bottom + trigger_pad
                         }
                         DockEdge::Right => {
                             pt.x >= mon.right - peek_phys - trigger_pad
                                 && pt.x <= mon.right
-                                && pt.y >= ey - trigger_pad
-                                && pt.y <= eb + trigger_pad
+                                && pt.y >= g_top - trigger_pad
+                                && pt.y <= g_bottom + trigger_pad
                         }
                         DockEdge::Top => {
                             pt.y >= mon.top
                                 && pt.y <= mon.top + peek_phys + trigger_pad
-                                && pt.x >= ex - trigger_pad
-                                && pt.x <= er + trigger_pad
+                                && pt.x >= g_left - trigger_pad
+                                && pt.x <= g_right + trigger_pad
                         }
                         DockEdge::Bottom => {
                             pt.y >= mon.bottom - peek_phys - trigger_pad
                                 && pt.y <= mon.bottom
-                                && pt.x >= ex - trigger_pad
-                                && pt.x <= er + trigger_pad
+                                && pt.x >= g_left - trigger_pad
+                                && pt.x <= g_right + trigger_pad
                         }
                     };
 
+                    let any_pinned = active.iter().any(|(_, st, _, _, _)| st.pinned);
                     let hover_ok = in_trigger
-                        && (!st.pinned || unsafe { is_point_over_desktop_or_self(pt, our_pid) });
+                        && (!any_pinned || unsafe { is_point_over_desktop_or_self(pt, our_pid) });
 
                     if hover_ok {
+                        let anim_items: Vec<GroupAnimItem> = active
+                            .iter()
+                            .map(|(k, st, cur, _, _)| {
+                                let (ex, ey, _, _) = st
+                                    .expanded_rect
+                                    .unwrap_or((cur.left, cur.top, cur.right, cur.bottom));
+                                GroupAnimItem {
+                                    key: *k,
+                                    widget_id: st.widget_id.clone(),
+                                    from_xy: (cur.left, cur.top),
+                                    to_xy: (ex, ey),
+                                }
+                            })
+                            .collect();
                         if let Ok(mut map) = state_map().lock() {
-                            if let Some(entry) = map.get_mut(&key) {
-                                entry.dock_animating = true;
+                            for it in &anim_items {
+                                if let Some(entry) = map.get_mut(&it.key) {
+                                    entry.dock_animating = true;
+                                }
                             }
                         }
                         let app_c = app.clone();
-                        let wid = st.widget_id.clone();
                         tauri::async_runtime::spawn(async move {
-                            animate_window_position(
-                                &app_c,
-                                key,
-                                wid,
-                                edge,
-                                (cur_rect.left, cur_rect.top),
-                                (ex, ey),
-                                false,
-                            )
-                            .await;
+                            animate_group_positions(&app_c, anim_items, edge, false).await;
                         });
                     }
                 } else {
-                    let exp = (cur_rect.left, cur_rect.top, cur_rect.right, cur_rect.bottom);
                     let margin = (10.0 * scale).round() as i32;
-                    let inside = pt.x >= exp.0 - margin
-                        && pt.x <= exp.2 + margin
-                        && pt.y >= exp.1 - margin
-                        && pt.y <= exp.3 + margin;
+                    let mut g_left = i32::MAX;
+                    let mut g_top = i32::MAX;
+                    let mut g_right = i32::MIN;
+                    let mut g_bottom = i32::MIN;
+                    for (_, _, cur, _, _) in &active {
+                        g_left = g_left.min(cur.left);
+                        g_top = g_top.min(cur.top);
+                        g_right = g_right.max(cur.right);
+                        g_bottom = g_bottom.max(cur.bottom);
+                    }
 
-                    if inside || st.popup_open {
+                    let inside = pt.x >= g_left - margin
+                        && pt.x <= g_right + margin
+                        && pt.y >= g_top - margin
+                        && pt.y <= g_bottom + margin;
+                    let any_popup = active.iter().any(|(_, st, _, _, _)| st.popup_open);
+                    let latest_hover = active
+                        .iter()
+                        .map(|(_, st, _, _, _)| st.last_hover_ms)
+                        .max()
+                        .unwrap_or(0);
+
+                    if inside || any_popup {
                         if let Ok(mut map) = state_map().lock() {
-                            if let Some(entry) = map.get_mut(&key) {
-                                entry.expanded_rect = Some(exp);
-                                entry.last_hover_ms = now;
+                            for (k, _, cur, _, _) in &active {
+                                if let Some(entry) = map.get_mut(k) {
+                                    entry.expanded_rect =
+                                        Some((cur.left, cur.top, cur.right, cur.bottom));
+                                    entry.last_hover_ms = now;
+                                }
                             }
                         }
-                    } else if now.saturating_sub(st.last_hover_ms) >= cfg.edge_hide_delay_ms {
-                        let w = cur_rect.right - cur_rect.left;
-                        let h = cur_rect.bottom - cur_rect.top;
-                        let target_xy = match edge {
-                            DockEdge::Left => (mon.left - w + peek_phys, exp.1),
-                            DockEdge::Right => (mon.right - peek_phys, exp.1),
-                            DockEdge::Top => (exp.0, mon.top - h + peek_phys),
-                            DockEdge::Bottom => (exp.0, mon.bottom - peek_phys),
+                    } else if now.saturating_sub(latest_hover) >= cfg.edge_hide_delay_ms {
+                        let (dx, dy) = match edge {
+                            DockEdge::Left => ((mon.left + peek_phys) - g_right, 0),
+                            DockEdge::Right => ((mon.right - peek_phys) - g_left, 0),
+                            DockEdge::Top => (0, (mon.top + peek_phys) - g_bottom),
+                            DockEdge::Bottom => (0, (mon.bottom - peek_phys) - g_top),
                         };
+
+                        let anim_items: Vec<GroupAnimItem> = active
+                            .iter()
+                            .map(|(k, st, cur, _, _)| GroupAnimItem {
+                                key: *k,
+                                widget_id: st.widget_id.clone(),
+                                from_xy: (cur.left, cur.top),
+                                to_xy: (cur.left + dx, cur.top + dy),
+                            })
+                            .collect();
+
                         if let Ok(mut map) = state_map().lock() {
-                            if let Some(entry) = map.get_mut(&key) {
-                                entry.expanded_rect = Some(exp);
-                                entry.dock_animating = true;
+                            for (k, _, cur, _, _) in &active {
+                                if let Some(entry) = map.get_mut(k) {
+                                    entry.expanded_rect =
+                                        Some((cur.left, cur.top, cur.right, cur.bottom));
+                                    entry.dock_animating = true;
+                                }
                             }
                         }
+
                         let app_c = app.clone();
-                        let wid = st.widget_id.clone();
                         tauri::async_runtime::spawn(async move {
-                            animate_window_position(
-                                &app_c,
-                                key,
-                                wid,
-                                edge,
-                                (cur_rect.left, cur_rect.top),
-                                target_xy,
-                                true,
-                            )
-                            .await;
+                            animate_group_positions(&app_c, anim_items, edge, true).await;
                         });
                     }
                 }

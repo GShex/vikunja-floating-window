@@ -1,14 +1,32 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Check, FolderKanban, X } from 'lucide-react';
+import { Check, FolderKanban, RotateCcw, X } from 'lucide-react';
 import { VikunjaProject, normalizeHexColor } from '../../types/vikunja';
 import { WidgetInstanceConfig } from '../../types/widget';
+import { resolveProjectColor } from '../../utils/calendarGrid';
+
+const PROJECT_COLOR_SWATCHES = [
+  '#F4C2D7',
+  '#7DD3FC',
+  '#6EE7B7',
+  '#FBBF24',
+  '#C4B5FD',
+  '#FDA4AF',
+  '#BEF264',
+  '#FB923C',
+  '#60A5FA',
+  '#34D399',
+];
 
 interface ProjectFilterPopoverProps {
   standaloneWindow?: boolean;
   projects: VikunjaProject[];
+  projectColors?: Record<string, string>;
   widget: WidgetInstanceConfig;
   weatherGlobalEnabled?: boolean;
+  quickAddOpenDetails?: boolean;
+  onUpdateProjectColors?: (next: Record<string, string>) => void;
+  onToggleQuickAddOpenDetails?: (enabled: boolean) => void;
   onEnsureWeatherFetch?: () => void;
   onUpdateWidget: (next: WidgetInstanceConfig) => void;
   onClose: () => void;
@@ -49,13 +67,18 @@ function buildProjectTree(projects: VikunjaProject[]): TreeProjectNode[] {
 export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
   standaloneWindow = false,
   projects,
+  projectColors = {},
   widget,
   weatherGlobalEnabled = true,
+  quickAddOpenDetails = false,
+  onUpdateProjectColors,
+  onToggleQuickAddOpenDetails,
   onEnsureWeatherFetch,
   onUpdateWidget,
   onClose,
 }) => {
   const tree = useMemo(() => buildProjectTree(projects), [projects]);
+  const [editingColorProjectId, setEditingColorProjectId] = useState<number | null>(null);
   const isAll = widget.selectedProjectIds === 'ALL';
   const widgetWeatherChecked = weatherGlobalEnabled && (widget.showWeather ?? true);
 
@@ -84,6 +107,18 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
     }
   };
 
+  const setProjectColor = (projectId: number, hex: string | null) => {
+    if (!onUpdateProjectColors) return;
+    const next = { ...projectColors };
+    const key = String(projectId);
+    if (!hex) {
+      delete next[key];
+    } else {
+      next[key] = hex;
+    }
+    onUpdateProjectColors(next);
+  };
+
   return (
     <div
       className={
@@ -105,7 +140,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
       >
         <span className="flex items-center gap-1.5 font-medium text-slate-100">
           <FolderKanban className="h-3.5 w-3.5 accent-text" />
-          项目筛选与视图
+          项目筛选与配色
         </span>
         <button
           type="button"
@@ -128,7 +163,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
         {isAll && <Check className="h-3.5 w-3.5 accent-text" />}
       </button>
 
-      {/* 项目列表：弹性滚动不挤压底部选项 */}
+      {/* 项目列表：支持点击色点独立配置每个项目的待办条颜色 */}
       <div className="widget-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5">
         {tree.length === 0 ? (
           <div className="px-2 py-3 text-center text-[11px] text-slate-400">
@@ -140,38 +175,111 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
               isAll ||
               (Array.isArray(widget.selectedProjectIds) &&
                 widget.selectedProjectIds.includes(project.id));
-            const color = normalizeHexColor(project.hex_color) || 'var(--widget-accent)';
+            const customHex = normalizeHexColor(projectColors[String(project.id)]);
+            const displayColor =
+              resolveProjectColor(project, projectColors) || 'var(--widget-accent)';
+            const isColorOpen = editingColorProjectId === project.id;
+
             return (
-              <button
-                key={project.id}
-                type="button"
-                onClick={() => toggleProject(project.id)}
-                style={{ paddingLeft: `${8 + depth * 12}px` }}
-                className="flex w-full items-center justify-between rounded-md py-1 pr-2 text-left hover:bg-white/10"
-              >
-                <span className="flex items-center gap-2 truncate">
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: color }}
-                  />
-                  <span className="truncate">{project.title}</span>
-                </span>
-                <span
-                  className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
-                    checked
-                      ? 'accent-solid-btn border-transparent'
-                      : 'border-white/25 bg-transparent'
-                  }`}
+              <div key={project.id} className="rounded-md">
+                <div
+                  style={{ paddingLeft: `${6 + depth * 12}px` }}
+                  className="flex w-full items-center justify-between gap-1.5 rounded-md py-1 pr-2 hover:bg-white/10"
                 >
-                  {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingColorProjectId(isColorOpen ? null : project.id);
+                    }}
+                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition ${
+                      isColorOpen
+                        ? 'scale-110 border-white/80'
+                        : 'border-white/25 hover:scale-110 hover:border-white/70'
+                    }`}
+                    title="点击设置此项目的待办条颜色"
+                  >
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: displayColor }}
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleProject(project.id)}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                  >
+                    <span className="truncate">{project.title}</span>
+                    <span
+                      className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                        checked
+                          ? 'accent-solid-btn border-transparent'
+                          : 'border-white/25 bg-transparent'
+                      }`}
+                    >
+                      {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                    </span>
+                  </button>
+                </div>
+
+                {isColorOpen && (
+                  <div className="mx-1.5 mb-1.5 mt-0.5 rounded-md border border-white/10 bg-black/30 p-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {PROJECT_COLOR_SWATCHES.map((hex) => {
+                        const active = customHex?.toLowerCase() === hex.toLowerCase();
+                        return (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => {
+                              setProjectColor(project.id, hex);
+                              setEditingColorProjectId(null);
+                            }}
+                            style={{ backgroundColor: hex }}
+                            className={`h-4 w-4 rounded-full border transition hover:scale-110 ${
+                              active ? 'border-white ring-1 ring-white/80' : 'border-black/25'
+                            }`}
+                            title={hex}
+                          />
+                        );
+                      })}
+                      <label
+                        className="relative flex h-4 w-4 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-white/30 bg-white/10 text-[9px]"
+                        title="自定义取色"
+                      >
+                        +
+                        <input
+                          type="color"
+                          value={customHex || normalizeHexColor(project.hex_color) || '#F4C2D7'}
+                          onChange={(e) => setProjectColor(project.id, e.target.value)}
+                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                        />
+                      </label>
+                      {customHex && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProjectColor(project.id, null);
+                            setEditingColorProjectId(null);
+                          }}
+                          className="ml-auto flex items-center gap-0.5 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/20"
+                          title="恢复默认颜色"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          默认
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             );
           })
         )}
       </div>
 
-      {/* 固定底栏选项：绝不截断 */}
+      {/* 固定底栏选项 */}
       <div className="mt-2 shrink-0 border-t border-white/10 pt-2">
         <div className="mb-2">
           <div className="mb-1 text-[11px] text-slate-400">默认创建到项目</div>
@@ -230,6 +338,17 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
               className="h-3.5 w-3.5 cursor-pointer"
             />
           </label>
+          {onToggleQuickAddOpenDetails && (
+            <label className="flex cursor-pointer items-center justify-between rounded px-1 py-0.5 hover:bg-white/5">
+              <span className="text-[11px]">输入条默认展开详情</span>
+              <input
+                type="checkbox"
+                checked={quickAddOpenDetails}
+                onChange={(e) => onToggleQuickAddOpenDetails(e.target.checked)}
+                className="h-3.5 w-3.5 cursor-pointer"
+              />
+            </label>
+          )}
         </div>
       </div>
     </div>

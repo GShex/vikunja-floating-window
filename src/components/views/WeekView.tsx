@@ -5,7 +5,6 @@ import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { Bell, Check, Plus, Repeat } from 'lucide-react';
 import {
-  VIKUNJA_EMPTY_DATE,
   VikunjaProject,
   VikunjaTask,
   normalizeHexColor,
@@ -32,9 +31,10 @@ const SHORT_WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周�
 
 interface WeekViewProps {
   anchorDate: Date;
-  selectedDateKey: string;
+  selectedDateKey: string | null;
   tasks: VikunjaTask[];
   projects: VikunjaProject[];
+  projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
   showChineseCalendar: boolean;
   showWeather: boolean;
@@ -60,15 +60,23 @@ const DraggableWeekCard: React.FC<{
   color: string;
   theme: WidgetThemeConfig;
   taskFontSize: number;
+  hiddenForResize: boolean;
   onEdit: (el: HTMLElement) => void;
   onToggleDone: () => void;
-  onStartResize: (task: VikunjaTask, edge: 'start' | 'end', dateKey: string) => void;
+  onStartResize: (
+    task: VikunjaTask,
+    edge: 'start' | 'end',
+    dateKey: string,
+    clientX: number,
+    barEl: HTMLElement | null,
+  ) => void;
 }> = ({
   task,
   dateKey,
   color,
   theme,
   taskFontSize,
+  hiddenForResize,
   onEdit,
   onToggleDone,
   onStartResize,
@@ -114,7 +122,7 @@ const DraggableWeekCard: React.FC<{
         color: textColor,
         textShadow,
         transform: CSS.Translate.toString(transform),
-        opacity: isDragging ? 0.35 : 1,
+        opacity: hiddenForResize ? 0.25 : isDragging ? 0.35 : 1,
         fontSize: `${taskFontSize}px`,
         ...optical,
       }}
@@ -125,10 +133,10 @@ const DraggableWeekCard: React.FC<{
         onPointerDown={(e) => {
           e.stopPropagation();
           e.preventDefault();
-          onStartResize(task, 'start', dateKey);
+          onStartResize(task, 'start', dateKey, e.clientX, e.currentTarget.parentElement);
         }}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-y-0 left-0 z-20 flex w-2 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
+        className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
         title="向左拖动设置更早开始日期"
       >
         <span className="h-3 w-[2px] rounded-full bg-current/70" />
@@ -186,10 +194,10 @@ const DraggableWeekCard: React.FC<{
         onPointerDown={(e) => {
           e.stopPropagation();
           e.preventDefault();
-          onStartResize(task, 'end', dateKey);
+          onStartResize(task, 'end', dateKey, e.clientX, e.currentTarget.parentElement);
         }}
         onClick={(e) => e.stopPropagation()}
-        className="absolute inset-y-0 right-0 z-20 flex w-2 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
+        className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
         title="向右拖动延长结束日期"
       >
         <span className="h-3 w-[2px] rounded-full bg-current/70" />
@@ -206,15 +214,23 @@ const DroppableWeekColumn: React.FC<{
   isLast: boolean;
   tasks: VikunjaTask[];
   projects: VikunjaProject[];
+  projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
   showChineseCalendar: boolean;
   createTriggerMode: 'click_selected' | 'double_click';
   dayForecast?: DayWeatherForecast;
+  resizingTaskId: number | null;
   onSelect: () => void;
   onDoubleClickCreate: (el: HTMLElement) => void;
   onEditTask: (task: VikunjaTask, el: HTMLElement) => void;
   onToggleDone: (task: VikunjaTask) => void;
-  onStartResize: (task: VikunjaTask, edge: 'start' | 'end', dateKey: string) => void;
+  onStartResize: (
+    task: VikunjaTask,
+    edge: 'start' | 'end',
+    dateKey: string,
+    clientX: number,
+    barEl: HTMLElement | null,
+  ) => void;
 }> = ({
   day,
   dayIdx,
@@ -223,10 +239,12 @@ const DroppableWeekColumn: React.FC<{
   isLast,
   tasks,
   projects,
+  projectColors,
   theme,
   showChineseCalendar,
   createTriggerMode,
   dayForecast,
+  resizingTaskId,
   onSelect,
   onDoubleClickCreate,
   onEditTask,
@@ -366,9 +384,10 @@ const DroppableWeekColumn: React.FC<{
             key={task.id}
             task={task}
             dateKey={dateKey}
-            color={resolveTaskColor(task, projects, defaultTaskColor)}
+            color={resolveTaskColor(task, projects, defaultTaskColor, projectColors)}
             theme={theme}
             taskFontSize={taskFontSize}
+            hiddenForResize={resizingTaskId === task.id}
             onEdit={(el) => onEditTask(task, el)}
             onToggleDone={() => onToggleDone(task)}
             onStartResize={onStartResize}
@@ -379,10 +398,19 @@ const DroppableWeekColumn: React.FC<{
   );
 };
 
-interface WeekResizeState {
+interface WeekFluidSession {
   task: VikunjaTask;
-  fixedDateKey: string;
-  currentDateKey: string;
+  edge: 'start' | 'end';
+  origStartKey: string;
+  origEndKey: string;
+  fixedIdx: number;
+  topPx: number;
+  color: string;
+}
+
+interface WeekFluidVisual {
+  animCol: number;
+  hoveredCol: number;
 }
 
 export const WeekView: React.FC<WeekViewProps> = ({
@@ -390,6 +418,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   selectedDateKey,
   tasks,
   projects,
+  projectColors,
   theme,
   showChineseCalendar,
   showWeather,
@@ -401,9 +430,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
   onResizeTaskSpan,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const columnsGridRef = useRef<HTMLDivElement | null>(null);
   const [isNarrow, setIsNarrow] = useState(false);
-  const [resizeState, setResizeState] = useState<WeekResizeState | null>(null);
-  const resizeStateRef = useRef<WeekResizeState | null>(null);
+  const [resizeSession, setResizeSession] = useState<WeekFluidSession | null>(null);
+  const [resizeVisual, setResizeVisual] = useState<WeekFluidVisual | null>(null);
+
+  const sessionRef = useRef<WeekFluidSession | null>(null);
+  const targetColRef = useRef<number>(0);
+  const animColRef = useRef<number>(0);
+  const hoveredColRef = useRef<number>(0);
   const justResizedUntilRef = useRef(0);
   const weather = useWeatherStore((s) => s.weather);
 
@@ -419,102 +454,157 @@ export const WeekView: React.FC<WeekViewProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  const weekDays = useMemo(() => {
+    const start = dayjs(anchorDate).startOf('isoWeek');
+    return Array.from({ length: 7 }, (_, i) => start.add(i, 'day'));
+  }, [anchorDate]);
+
+  const weekStartDay = weekDays[0].startOf('day');
+  const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
+  const taskFontSize = theme.taskFontSize || 11;
+
+  const clientXToWeekPos = (clientX: number) => {
+    const el = columnsGridRef.current || containerRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const colFloat = Math.max(0, Math.min(7, ((clientX - rect.left) / rect.width) * 7));
+    const colIdx = Math.max(0, Math.min(6, Math.floor(colFloat)));
+    return { colFloat, colIdx };
+  };
+
   const startRangeResize = (
     task: VikunjaTask,
     edge: 'start' | 'end',
-    fallbackDateKey?: string,
+    fallbackDateKey: string | undefined,
+    clientX: number,
+    barEl: HTMLElement | null,
   ) => {
     const span = getTaskSpanRange(task);
-    const origStartKey = span.isMultiDay && span.startDay
-      ? span.startDay.format('YYYY-MM-DD')
-      : span.anchorDay?.format('YYYY-MM-DD') || fallbackDateKey || dayjs().format('YYYY-MM-DD');
-    const origEndKey = span.isMultiDay && span.endDay
-      ? span.endDay.format('YYYY-MM-DD')
-      : origStartKey;
+    const origStartKey =
+      span.isMultiDay && span.startDay
+        ? span.startDay.format('YYYY-MM-DD')
+        : span.anchorDay?.format('YYYY-MM-DD') || fallbackDateKey || dayjs().format('YYYY-MM-DD');
+    const origEndKey =
+      span.isMultiDay && span.endDay ? span.endDay.format('YYYY-MM-DD') : origStartKey;
 
-    const initial: WeekResizeState = {
+    const origStartIdx = dayjs(origStartKey).startOf('day').diff(weekStartDay, 'day');
+    const origEndIdx = dayjs(origEndKey).startOf('day').diff(weekStartDay, 'day');
+    const fixedIdx = edge === 'start' ? origEndIdx : origStartIdx;
+    const activeIdx = edge === 'start' ? origStartIdx : origEndIdx;
+    const initCol = edge === 'start' ? origStartIdx : origEndIdx + 1;
+
+    let topPx = 28;
+    const containerEl = containerRef.current;
+    if (containerEl && barEl) {
+      topPx = Math.max(
+        4,
+        barEl.getBoundingClientRect().top - containerEl.getBoundingClientRect().top,
+      );
+    }
+
+    const session: WeekFluidSession = {
       task,
-      fixedDateKey: edge === 'start' ? origEndKey : origStartKey,
-      currentDateKey: edge === 'start' ? origStartKey : origEndKey,
+      edge,
+      origStartKey,
+      origEndKey,
+      fixedIdx,
+      topPx,
+      color: resolveTaskColor(task, projects, defaultTaskColor, projectColors),
     };
-    resizeStateRef.current = initial;
-    setResizeState(initial);
+
+    const ptr = clientXToWeekPos(clientX);
+    sessionRef.current = session;
+    animColRef.current = initCol;
+    targetColRef.current = ptr ? ptr.colFloat : initCol;
+    hoveredColRef.current = Math.max(0, Math.min(6, activeIdx));
+    setResizeSession(session);
+    setResizeVisual({ animCol: initCol, hoveredCol: hoveredColRef.current });
   };
 
   useEffect(() => {
-    if (!resizeState) return;
+    if (!resizeSession) return;
     document.body.style.cursor = 'ew-resize';
+    document.body.style.userSelect = 'none';
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    let lastAnim = animColRef.current;
+    let lastCol = hoveredColRef.current;
+
+    const tick = (now: number) => {
+      const dt = Math.max(0.001, Math.min(0.05, (now - lastTime) / 1000));
+      lastTime = now;
+      const target = targetColRef.current;
+      const cur = animColRef.current;
+      const diff = target - cur;
+      const next = Math.abs(diff) < 0.003 ? target : cur + diff * (1 - Math.exp(-32 * dt));
+      animColRef.current = next;
+
+      if (Math.abs(next - lastAnim) > 0.002 || hoveredColRef.current !== lastCol) {
+        lastAnim = next;
+        lastCol = hoveredColRef.current;
+        setResizeVisual({ animCol: next, hoveredCol: lastCol });
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
 
     const handleMove = (e: PointerEvent) => {
-      const el = document
-        .elementFromPoint(e.clientX, e.clientY)
-        ?.closest('[data-date-key]') as HTMLElement | null;
-      const hoveredKey = el?.dataset.dateKey;
-      const cur = resizeStateRef.current;
-      if (hoveredKey && cur && hoveredKey !== cur.currentDateKey) {
-        const next: WeekResizeState = { ...cur, currentDateKey: hoveredKey };
-        resizeStateRef.current = next;
-        setResizeState(next);
+      if (isNarrow) {
+        const el = document
+          .elementFromPoint(e.clientX, e.clientY)
+          ?.closest('[data-date-key]') as HTMLElement | null;
+        const hoveredKey = el?.dataset.dateKey;
+        if (hoveredKey) {
+          const idx = dayjs(hoveredKey).startOf('day').diff(weekStartDay, 'day');
+          if (idx >= 0 && idx <= 6) {
+            hoveredColRef.current = idx;
+            targetColRef.current = idx + 0.5;
+          }
+        }
+        return;
       }
+      const pos = clientXToWeekPos(e.clientX);
+      if (!pos) return;
+      targetColRef.current = pos.colFloat;
+      hoveredColRef.current = pos.colIdx;
     };
 
     const finish = () => {
+      window.cancelAnimationFrame(rafId);
       document.body.style.cursor = '';
-      const cur = resizeStateRef.current;
-      resizeStateRef.current = null;
-      setResizeState(null);
+      document.body.style.userSelect = '';
+
+      const session = sessionRef.current;
+      const finalCol = hoveredColRef.current;
+      sessionRef.current = null;
+      setResizeSession(null);
+      setResizeVisual(null);
       justResizedUntilRef.current = Date.now() + 200;
-      if (!cur) return;
-      const [startKey, endKey] =
-        cur.fixedDateKey <= cur.currentDateKey
-          ? [cur.fixedDateKey, cur.currentDateKey]
-          : [cur.currentDateKey, cur.fixedDateKey];
-      onResizeTaskSpan(cur.task, startKey, endKey);
+
+      if (!session) return;
+      const startIdx = Math.min(session.fixedIdx, finalCol);
+      const endIdx = Math.max(session.fixedIdx, finalCol);
+      const startKey = weekStartDay.add(startIdx, 'day').format('YYYY-MM-DD');
+      const endKey = weekStartDay.add(endIdx, 'day').format('YYYY-MM-DD');
+      if (startKey !== session.origStartKey || endKey !== session.origEndKey) {
+        onResizeTaskSpan(session.task, startKey, endKey);
+      }
     };
 
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
     return () => {
+      window.cancelAnimationFrame(rafId);
       document.body.style.cursor = '';
+      document.body.style.userSelect = '';
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
     };
-  }, [Boolean(resizeState), onResizeTaskSpan]);
-
-  const effectiveTasks = useMemo(() => {
-    if (!resizeState) return tasks;
-    const [startKey, endKey] =
-      resizeState.fixedDateKey <= resizeState.currentDateKey
-        ? [resizeState.fixedDateKey, resizeState.currentDateKey]
-        : [resizeState.currentDateKey, resizeState.fixedDateKey];
-    return tasks.map((t) => {
-      if (t.id !== resizeState.task.id) return t;
-      if (startKey === endKey) {
-        return {
-          ...t,
-          start_date: VIKUNJA_EMPTY_DATE,
-          end_date: VIKUNJA_EMPTY_DATE,
-          due_date: `${endKey}T23:59:00Z`,
-        };
-      }
-      return {
-        ...t,
-        start_date: `${startKey}T00:00:00Z`,
-        end_date: `${endKey}T23:59:00Z`,
-        due_date: `${endKey}T23:59:00Z`,
-      };
-    });
-  }, [tasks, resizeState]);
-
-  const weekDays = useMemo(() => {
-    const start = dayjs(anchorDate).startOf('isoWeek');
-    return Array.from({ length: 7 }, (_, i) => start.add(i, 'day'));
-  }, [anchorDate]);
-
-  const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
-  const taskFontSize = theme.taskFontSize || 11;
+  }, [resizeSession, isNarrow, weekStartDay, onResizeTaskSpan]);
 
   const { spanningTasks, tasksByDay } = useMemo(() => {
     const weekStart = weekDays[0].startOf('day');
@@ -529,7 +619,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
     }[] = [];
     const byDay = new Map<string, VikunjaTask[]>();
 
-    for (const task of effectiveTasks) {
+    for (const task of tasks) {
       const span = getTaskSpanRange(task);
       if (span.isMultiDay && span.startDay && span.endDay) {
         if (!span.endDay.isBefore(weekStart, 'day') && !span.startDay.isAfter(weekEnd, 'day')) {
@@ -543,7 +633,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
             spanCols,
             continuesLeft: span.startDay.isBefore(weekStart, 'day'),
             continuesRight: span.endDay.isAfter(weekEnd, 'day'),
-            color: resolveTaskColor(task, projects, defaultTaskColor),
+            color: resolveTaskColor(task, projects, defaultTaskColor, projectColors),
           });
         }
       } else if (span.anchorDay) {
@@ -566,7 +656,50 @@ export const WeekView: React.FC<WeekViewProps> = ({
     }
 
     return { spanningTasks: spans, tasksByDay: byDay };
-  }, [effectiveTasks, weekDays, projects, defaultTaskColor]);
+  }, [tasks, weekDays, projects, projectColors, defaultTaskColor]);
+
+  const fluidBarGeom = useMemo(() => {
+    if (!resizeSession || !resizeVisual || isNarrow) return null;
+    const { fixedIdx, edge } = resizeSession;
+    const anim = resizeVisual.animCol;
+
+    let startF: number;
+    let endF: number;
+    if (edge === 'end') {
+      if (anim >= fixedIdx) {
+        startF = fixedIdx;
+        endF = Math.max(fixedIdx + 0.16, anim);
+      } else {
+        startF = anim;
+        endF = fixedIdx + 1;
+      }
+    } else {
+      if (anim <= fixedIdx + 1) {
+        startF = Math.min(fixedIdx + 0.84, anim);
+        endF = fixedIdx + 1;
+      } else {
+        startF = fixedIdx;
+        endF = anim;
+      }
+    }
+
+    const visS = Math.max(0, startF);
+    const visE = Math.min(7, endF);
+    if (visE <= visS + 0.01) return null;
+    return {
+      leftPct: (visS / 7) * 100,
+      widthPct: ((visE - visS) / 7) * 100,
+    };
+  }, [resizeSession, resizeVisual, isNarrow]);
+
+  const resizeDateLabel = useMemo(() => {
+    if (!resizeSession || !resizeVisual) return null;
+    const sIdx = Math.min(resizeSession.fixedIdx, resizeVisual.hoveredCol);
+    const eIdx = Math.max(resizeSession.fixedIdx, resizeVisual.hoveredCol);
+    const sStr = weekStartDay.add(sIdx, 'day').format('MM.DD');
+    const eStr = weekStartDay.add(eIdx, 'day').format('MM.DD');
+    return sIdx === eIdx ? sStr : `${sStr} ~ ${eStr}`;
+  }, [resizeSession, resizeVisual, weekStartDay]);
 
   const handleSafeEdit = (task: VikunjaTask, el: HTMLElement) => {
     if (Date.now() < justResizedUntilRef.current) return;
@@ -584,73 +717,88 @@ export const WeekView: React.FC<WeekViewProps> = ({
           style={{ border: `1px solid ${borderColor}` }}
         >
           <div className="px-0.5 text-[10px] opacity-70">跨天事项</div>
-          {spanningTasks.map(({ task, startCol, spanCols, continuesLeft, continuesRight, color }) => {
-            const { bg, textColor, textShadow } = resolveTaskBarStyle(
-              color,
-              theme.taskBarOpacity,
-              theme.taskTextOpacity,
-              theme.taskTextColor,
-              theme.tintColor,
-              task.done,
-            );
-            const optical = getTaskFontOpticalStyle(taskFontSize);
-            return (
-              <div key={task.id} className="grid grid-cols-7">
-                <div
-                  onClick={(e) => handleSafeEdit(task, e.currentTarget)}
-                  style={{
-                    gridColumn: `${startCol + 1} / span ${spanCols}`,
-                    backgroundColor: bg,
-                    color: textColor,
-                    textShadow,
-                    height: `${taskFontSize + 7}px`,
-                    fontSize: `${taskFontSize}px`,
-                    ...optical,
-                  }}
-                  className="widget-task-text group relative flex cursor-pointer items-center rounded-[2px] px-1.5 hover:brightness-105"
-                >
-                  {!continuesLeft && (
-                    <div
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        startRangeResize(task, 'start');
-                      }}
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
-                    >
-                      <span className="h-2.5 w-[2px] rounded-full bg-current/75" />
-                    </div>
-                  )}
-                  <span className={`truncate ${task.done ? 'line-through' : ''}`}>
-                    {task.title}
-                  </span>
-                  {!continuesRight && (
-                    <div
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        startRangeResize(task, 'end');
-                      }}
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
-                    >
-                      <span className="h-2.5 w-[2px] rounded-full bg-current/75" />
-                    </div>
-                  )}
+          {spanningTasks.map(
+            ({ task, startCol, spanCols, continuesLeft, continuesRight, color }) => {
+              const { bg, textColor, textShadow } = resolveTaskBarStyle(
+                color,
+                theme.taskBarOpacity,
+                theme.taskTextOpacity,
+                theme.taskTextColor,
+                theme.tintColor,
+                task.done,
+              );
+              const optical = getTaskFontOpticalStyle(taskFontSize);
+              const isHidden = resizeSession?.task.id === task.id && !isNarrow;
+              return (
+                <div key={task.id} className="grid grid-cols-7">
+                  <div
+                    onClick={(e) => handleSafeEdit(task, e.currentTarget)}
+                    style={{
+                      gridColumn: `${startCol + 1} / span ${spanCols}`,
+                      backgroundColor: bg,
+                      color: textColor,
+                      textShadow,
+                      opacity: isHidden ? 0.2 : 1,
+                      height: `${taskFontSize + 7}px`,
+                      fontSize: `${taskFontSize}px`,
+                      ...optical,
+                    }}
+                    className="widget-task-text group relative flex cursor-pointer items-center rounded-[2px] px-1.5 hover:brightness-105"
+                  >
+                    {!continuesLeft && (
+                      <div
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          startRangeResize(
+                            task,
+                            'start',
+                            undefined,
+                            e.clientX,
+                            e.currentTarget.parentElement,
+                          );
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
+                      >
+                        <span className="h-2.5 w-[2px] rounded-full bg-current/75" />
+                      </div>
+                    )}
+                    <span className={`truncate ${task.done ? 'line-through' : ''}`}>
+                      {task.title}
+                    </span>
+                    {!continuesRight && (
+                      <div
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          startRangeResize(
+                            task,
+                            'end',
+                            undefined,
+                            e.clientX,
+                            e.currentTarget.parentElement,
+                          );
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
+                      >
+                        <span className="h-2.5 w-[2px] rounded-full bg-current/75" />
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            },
+          )}
         </div>
       )}
 
       {/* 7 列纵向看板（窄窗自动切单列流） */}
       <div
+        ref={columnsGridRef}
         className={`min-h-0 flex-1 overflow-hidden rounded-[2px] ${
-          isNarrow
-            ? 'widget-scroll flex flex-col overflow-y-auto'
-            : 'grid grid-cols-7'
+          isNarrow ? 'widget-scroll flex flex-col overflow-y-auto' : 'grid grid-cols-7'
         }`}
         style={{ border: `1px solid ${borderColor}` }}
       >
@@ -666,10 +814,12 @@ export const WeekView: React.FC<WeekViewProps> = ({
               isLast={idx === 6}
               tasks={tasksByDay.get(dk) || []}
               projects={projects}
+              projectColors={projectColors}
               theme={theme}
               showChineseCalendar={showChineseCalendar}
               createTriggerMode={createTriggerMode}
               dayForecast={showWeather ? weather?.forecasts?.[dk] : undefined}
+              resizingTaskId={resizeSession?.task.id ?? null}
               onSelect={() => onSelectDate(dk)}
               onDoubleClickCreate={(el) => onCreateAtDate(dk, el)}
               onEditTask={handleSafeEdit}
@@ -680,12 +830,46 @@ export const WeekView: React.FC<WeekViewProps> = ({
         })}
       </div>
 
-      {resizeState && (
+      {/* 周视图丝滑跟手实时拉伸预览条 */}
+      {resizeSession && fluidBarGeom && (() => {
+        const { bg, textColor, textShadow } = resolveTaskBarStyle(
+          resizeSession.color,
+          Math.max(50, theme.taskBarOpacity),
+          theme.taskTextOpacity,
+          theme.taskTextColor,
+          theme.tintColor,
+          resizeSession.task.done,
+        );
+        const optical = getTaskFontOpticalStyle(taskFontSize);
+        return (
+          <div className="pointer-events-none absolute inset-0 z-30">
+            <div
+              style={{
+                position: 'absolute',
+                top: `${resizeSession.topPx}px`,
+                left: `calc(${fluidBarGeom.leftPct}% + 3px)`,
+                width: `max(16px, calc(${fluidBarGeom.widthPct}% - 6px))`,
+                height: `${taskFontSize + 9}px`,
+                fontSize: `${taskFontSize}px`,
+                backgroundColor: bg,
+                color: textColor,
+                textShadow,
+                boxShadow: '0 2px 10px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255,255,255,0.68)',
+                ...optical,
+              }}
+              className="widget-task-text flex items-center rounded-[3px] px-2 leading-none"
+            >
+              <span className={`truncate ${resizeSession.task.done ? 'line-through' : ''}`}>
+                {resizeSession.task.title}
+              </span>
+            </div>
+          </div>
+        );
+      })()}
+
+      {resizeDateLabel && (
         <div className="widget-glass-popover accent-text pointer-events-none absolute bottom-3 left-1/2 z-50 -translate-x-1/2 rounded-full px-3 py-1 text-[11px] font-medium">
-          日程范围：
-          {resizeState.fixedDateKey <= resizeState.currentDateKey
-            ? `${dayjs(resizeState.fixedDateKey).format('MM.DD')} ~ ${dayjs(resizeState.currentDateKey).format('MM.DD')}`
-            : `${dayjs(resizeState.currentDateKey).format('MM.DD')} ~ ${dayjs(resizeState.fixedDateKey).format('MM.DD')}`}
+          日程范围：{resizeDateLabel}
         </div>
       )}
     </div>

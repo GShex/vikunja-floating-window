@@ -39,13 +39,30 @@ export function toDateKey(d: Date | dayjs.Dayjs): string {
   return dayjs(d).format('YYYY-MM-DD');
 }
 
+export function resolveProjectColor(
+  project: VikunjaProject | undefined,
+  projectColors?: Record<string, string>,
+  fallback?: string,
+): string | null {
+  if (project) {
+    const custom = normalizeHexColor(projectColors?.[String(project.id)]);
+    if (custom) return custom;
+    const server = normalizeHexColor(project.hex_color);
+    if (server) return server;
+  }
+  return normalizeHexColor(fallback);
+}
+
 export function resolveTaskColor(
   task: VikunjaTask,
   projects: VikunjaProject[],
   fallbackAccent: string,
+  projectColors?: Record<string, string>,
 ): string {
   const tColor = normalizeHexColor(task.hex_color);
   if (tColor) return tColor;
+  const customProj = normalizeHexColor(projectColors?.[String(task.project_id)]);
+  if (customProj) return customProj;
   const proj = projects.find((p) => p.id === task.project_id);
   const pColor = normalizeHexColor(proj?.hex_color);
   if (pColor) return pColor;
@@ -224,6 +241,7 @@ export function layoutMonthTasks(
   tasks: VikunjaTask[],
   projects: VikunjaProject[],
   fallbackAccent: string,
+  projectColors?: Record<string, string>,
 ): MonthLayoutResult {
   const weeks = buildMonthGrid(anchorMonth);
   const spanningByWeek = new Map<number, SpanningBarSegment[]>();
@@ -244,7 +262,7 @@ export function layoutMonthTasks(
         task,
         startDay: span.startDay,
         endDay: span.endDay,
-        color: resolveTaskColor(task, projects, fallbackAccent),
+        color: resolveTaskColor(task, projects, fallbackAccent, projectColors),
       });
     } else if (span.anchorDay) {
       const key = span.anchorDay.format('YYYY-MM-DD');

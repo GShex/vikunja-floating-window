@@ -1,6 +1,7 @@
 # Vikunja Windows Desktop Widget
 
 基于 **Tauri v2 (Rust) + React + TypeScript + Tailwind CSS** 构建的 Windows 桌面日历与待办浮窗应用。
+<img width="811" height="591" alt="f870b97d4d01af590d802ebfde79ccff" src="https://github.com/user-attachments/assets/22b7025b-41db-461c-b928-19e98fb42164" />
 
 ## 主要特性
 

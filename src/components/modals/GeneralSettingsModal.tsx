@@ -230,6 +230,7 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
                 edgePeekWidth: DEFAULT_GENERAL_CONFIG.edgePeekWidth,
                 edgeHideDelayMs: DEFAULT_GENERAL_CONFIG.edgeHideDelayMs,
                 edgeHideOnOutsideClick: DEFAULT_GENERAL_CONFIG.edgeHideOnOutsideClick,
+                edgeHideSuppressInFullscreen: DEFAULT_GENERAL_CONFIG.edgeHideSuppressInFullscreen,
                 magneticSnapEnabled: DEFAULT_GENERAL_CONFIG.magneticSnapEnabled,
                 magneticSnapThreshold: DEFAULT_GENERAL_CONFIG.magneticSnapThreshold,
                 magneticSnapGap: DEFAULT_GENERAL_CONFIG.magneticSnapGap,
@@ -348,6 +349,21 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
                     onUpdateGeneralConfig({
                       ...generalConfig,
                       edgeHideOnOutsideClick: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 shrink-0 cursor-pointer"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between border-t border-white/10 pt-2">
+                <span className="text-[11px] text-slate-200">检测到前台全屏时不弹出</span>
+                <input
+                  type="checkbox"
+                  checked={generalConfig.edgeHideSuppressInFullscreen ?? true}
+                  onChange={(e) =>
+                    onUpdateGeneralConfig({
+                      ...generalConfig,
+                      edgeHideSuppressInFullscreen: e.target.checked,
                     })
                   }
                   className="h-4 w-4 shrink-0 cursor-pointer"

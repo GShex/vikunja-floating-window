@@ -128,6 +128,7 @@ export interface GeneralConfig {
   edgePeekWidth: number;
   edgeHideDelayMs: number;
   edgeHideOnOutsideClick?: boolean;
+  edgeHideSuppressInFullscreen?: boolean;
   magneticSnapEnabled: boolean;
   magneticSnapThreshold: number;
   magneticSnapGap: number;
@@ -144,6 +145,7 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   edgePeekWidth: 6,
   edgeHideDelayMs: 320,
   edgeHideOnOutsideClick: true,
+  edgeHideSuppressInFullscreen: true,
   magneticSnapEnabled: true,
   magneticSnapThreshold: 14,
   magneticSnapGap: 6,

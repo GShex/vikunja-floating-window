@@ -11,8 +11,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
@@ -29,21 +30,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
 };
 #[cfg(target_os = "windows")]
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SHQueryUserNotificationState, SetWindowSubclass,
+    QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, EnumWindows, FindWindowExW,
     FindWindowW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetParent,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GA_ROOT, GA_ROOTOWNER,
-    GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST,
-    SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING,
-    WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM,
-    WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
-    WMSZ_TOPRIGHT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_THICKFRAME,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GA_ROOT,
+    GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST,
+    HWND_TOP, HWND_TOPMOST, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
+    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT,
+    WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -69,6 +72,7 @@ pub struct NativeInteractionConfig {
     pub edge_peek_px: i32,
     pub edge_hide_delay_ms: u64,
     pub edge_hide_on_outside_click: bool,
+    pub edge_hide_suppress_in_fullscreen: bool,
     pub magnetic_snap_enabled: bool,
     pub magnetic_snap_threshold_px: i32,
     pub magnetic_snap_gap_px: i32,
@@ -81,6 +85,7 @@ impl Default for NativeInteractionConfig {
             edge_peek_px: 6,
             edge_hide_delay_ms: 320,
             edge_hide_on_outside_click: true,
+            edge_hide_suppress_in_fullscreen: true,
             magnetic_snap_enabled: true,
             magnetic_snap_threshold_px: 14,
             magnetic_snap_gap_px: 6,
@@ -1812,6 +1817,124 @@ unsafe fn is_hwnd_desktop_shell(hwnd: HWND) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+unsafe fn is_hwnd_desktop_or_taskbar(hwnd: HWND) -> bool {
+    let check_class = |h: HWND| -> bool {
+        let mut class_buf = [0u16; 64];
+        let len = GetClassNameW(h, &mut class_buf);
+        if len <= 0 {
+            return false;
+        }
+        let name = String::from_utf16_lossy(&class_buf[..len as usize]);
+        matches!(
+            name.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "SHELLDLL_DefView"
+                | "SysListView32"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "NotifyIconOverflowWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+        )
+    };
+    if check_class(hwnd) {
+        return true;
+    }
+    let root = GetAncestor(hwnd, GA_ROOT);
+    !root.0.is_null() && root != hwnd && check_class(root)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn is_foreground_fullscreen_on_monitor(target_mon: RECT, our_pid: u32) -> bool {
+    let fg = GetForegroundWindow();
+    if fg.0.is_null() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+        return false;
+    }
+    if is_hwnd_owned_by_pid(fg, our_pid) || is_hwnd_desktop_or_taskbar(fg) {
+        return false;
+    }
+
+    let quns = SHQueryUserNotificationState();
+    let shell_d3d_exclusive = matches!(quns, Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN);
+    let shell_fullscreen_state = matches!(
+        quns,
+        Ok(s) if s == QUNS_BUSY
+            || s == QUNS_RUNNING_D3D_FULL_SCREEN
+            || s == QUNS_PRESENTATION_MODE
+    );
+
+    let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let has_mon_info = !hmon.is_invalid() && GetMonitorInfoW(hmon, &mut mi).as_bool();
+    if shell_d3d_exclusive
+        && has_mon_info
+        && mi.rcMonitor.left == target_mon.left
+        && mi.rcMonitor.top == target_mon.top
+        && mi.rcMonitor.right == target_mon.right
+        && mi.rcMonitor.bottom == target_mon.bottom
+    {
+        return true;
+    }
+
+    let mut rect = RECT::default();
+    let got_dwm = DwmGetWindowAttribute(
+        fg,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        &mut rect as *mut RECT as *mut c_void,
+        std::mem::size_of::<RECT>() as u32,
+    )
+    .is_ok();
+    if !got_dwm && GetWindowRect(fg, &mut rect).is_err() {
+        return false;
+    }
+
+    let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+    let is_normal_maximized = (style & WS_MAXIMIZE.0) != 0
+        && ((style & WS_CAPTION.0) == WS_CAPTION.0 || (style & WS_THICKFRAME.0) != 0);
+
+    let has_visible_taskbar = has_mon_info
+        && ((mi.rcWork.left - mi.rcMonitor.left).abs() > 4
+            || (mi.rcWork.top - mi.rcMonitor.top).abs() > 4
+            || (mi.rcMonitor.right - mi.rcWork.right).abs() > 4
+            || (mi.rcMonitor.bottom - mi.rcWork.bottom).abs() > 4);
+
+    evaluate_fullscreen_rect(
+        (rect.left, rect.top, rect.right, rect.bottom),
+        (
+            target_mon.left,
+            target_mon.top,
+            target_mon.right,
+            target_mon.bottom,
+        ),
+        is_normal_maximized,
+        has_visible_taskbar,
+        shell_fullscreen_state,
+    )
+}
+
+fn evaluate_fullscreen_rect(
+    rect: (i32, i32, i32, i32),
+    target_mon: (i32, i32, i32, i32),
+    is_normal_maximized: bool,
+    has_visible_taskbar: bool,
+    shell_fullscreen_state: bool,
+) -> bool {
+    let (rl, rt, rr, rb) = rect;
+    let (ml, mt, mr, mb) = target_mon;
+    let covers_target_mon = rl <= ml + 2 && rt <= mt + 2 && rr >= mr - 2 && rb >= mb - 2;
+    if !covers_target_mon {
+        return false;
+    }
+    if !is_normal_maximized {
+        return true;
+    }
+    has_visible_taskbar || shell_fullscreen_state
+}
+
+#[cfg(target_os = "windows")]
 unsafe fn is_point_over_desktop_or_self(pt: POINT, our_pid: u32) -> bool {
     let hit = WindowFromPoint(pt);
     if hit.0.is_null() {
@@ -2217,7 +2340,11 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                     };
 
                     let any_pinned = active.iter().any(|(_, st, _, _, _)| st.pinned);
+                    let suppress_fullscreen = in_trigger
+                        && cfg.edge_hide_suppress_in_fullscreen
+                        && unsafe { is_foreground_fullscreen_on_monitor(mon, our_pid) };
                     let hover_ok = in_trigger
+                        && !suppress_fullscreen
                         && (!any_pinned
                             || unsafe {
                                 is_trigger_point_accessible(
@@ -2362,4 +2489,64 @@ pub fn get_primary_work_area_logical(scale_fallback: f64) -> Option<(f64, f64, f
 #[cfg(not(target_os = "windows"))]
 pub fn get_primary_work_area_logical(_scale_fallback: f64) -> Option<(f64, f64, f64, f64)> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::evaluate_fullscreen_rect;
+
+    #[test]
+    fn detects_borderless_or_f11_fullscreen_on_target_monitor() {
+        assert!(evaluate_fullscreen_rect(
+            (0, 0, 1920, 1080),
+            (0, 0, 1920, 1080),
+            false,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn ignores_normal_maximized_window_with_visible_taskbar() {
+        assert!(!evaluate_fullscreen_rect(
+            (0, 0, 1920, 1032),
+            (0, 0, 1920, 1080),
+            true,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn ignores_normal_maximized_window_when_taskbar_is_auto_hidden() {
+        assert!(!evaluate_fullscreen_rect(
+            (0, 0, 1920, 1080),
+            (0, 0, 1920, 1080),
+            true,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn detects_uwp_or_maximized_fullscreen_covering_visible_taskbar() {
+        assert!(evaluate_fullscreen_rect(
+            (0, 0, 1920, 1080),
+            (0, 0, 1920, 1080),
+            true,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn ignores_fullscreen_on_different_monitor() {
+        assert!(!evaluate_fullscreen_rect(
+            (0, 0, 1920, 1080),
+            (1920, 0, 3840, 1080),
+            false,
+            true,
+            true
+        ));
+    }
 }

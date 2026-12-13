@@ -415,6 +415,8 @@ pub struct GeneralConfig {
     #[serde(default = "default_visible")]
     pub edge_hide_on_outside_click: bool,
     #[serde(default = "default_visible")]
+    pub edge_hide_suppress_in_fullscreen: bool,
+    #[serde(default = "default_visible")]
     pub magnetic_snap_enabled: bool,
     #[serde(default = "default_magnetic_snap_threshold")]
     pub magnetic_snap_threshold: u8,
@@ -441,6 +443,7 @@ impl Default for GeneralConfig {
             edge_peek_width: default_edge_peek_width(),
             edge_hide_delay_ms: default_edge_hide_delay_ms(),
             edge_hide_on_outside_click: true,
+            edge_hide_suppress_in_fullscreen: true,
             magnetic_snap_enabled: true,
             magnetic_snap_threshold: default_magnetic_snap_threshold(),
             magnetic_snap_gap: default_magnetic_snap_gap(),
@@ -461,6 +464,7 @@ impl GeneralConfig {
             edge_peek_px: self.edge_peek_width.clamp(3, 16) as i32,
             edge_hide_delay_ms: self.edge_hide_delay_ms.clamp(100, 30000) as u64,
             edge_hide_on_outside_click: self.edge_hide_on_outside_click,
+            edge_hide_suppress_in_fullscreen: self.edge_hide_suppress_in_fullscreen,
             magnetic_snap_enabled: self.magnetic_snap_enabled,
             magnetic_snap_threshold_px: self.magnetic_snap_threshold.clamp(4, 32) as i32,
             magnetic_snap_gap_px: self.magnetic_snap_gap.clamp(0, 20) as i32,
@@ -1511,6 +1515,7 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
         edge_peek_width: general_config.edge_peek_width.clamp(3, 16),
         edge_hide_delay_ms: general_config.edge_hide_delay_ms.clamp(100, 30000),
         edge_hide_on_outside_click: general_config.edge_hide_on_outside_click,
+        edge_hide_suppress_in_fullscreen: general_config.edge_hide_suppress_in_fullscreen,
         magnetic_snap_enabled: general_config.magnetic_snap_enabled,
         magnetic_snap_threshold: general_config.magnetic_snap_threshold.clamp(4, 32),
         magnetic_snap_gap: general_config.magnetic_snap_gap.clamp(0, 20),

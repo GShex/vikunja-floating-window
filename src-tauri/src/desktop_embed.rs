@@ -11,9 +11,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
-    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND,
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
+    DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
@@ -39,14 +39,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, EnumWindows, FindWindowExW,
     FindWindowW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetParent,
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GA_ROOT,
-    GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST,
-    HWND_TOP, HWND_TOPMOST, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND,
-    WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT,
-    WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_CAPTION, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+    IsWindowVisible, IsZoomed, SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint,
+    GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM,
+    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE,
+    SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY, WM_SIZING,
+    WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
+    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_CAPTION,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -66,13 +67,20 @@ pub struct DockStatePayload {
     pub collapsed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeHideSuppressMode {
+    None,
+    FullscreenOnly,
+    FullscreenOrMaximized,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct NativeInteractionConfig {
     pub edge_hide_enabled: bool,
     pub edge_peek_px: i32,
     pub edge_hide_delay_ms: u64,
     pub edge_hide_on_outside_click: bool,
-    pub edge_hide_suppress_in_fullscreen: bool,
+    pub edge_hide_suppress_mode: EdgeHideSuppressMode,
     pub magnetic_snap_enabled: bool,
     pub magnetic_snap_threshold_px: i32,
     pub magnetic_snap_gap_px: i32,
@@ -85,7 +93,7 @@ impl Default for NativeInteractionConfig {
             edge_peek_px: 6,
             edge_hide_delay_ms: 320,
             edge_hide_on_outside_click: true,
-            edge_hide_suppress_in_fullscreen: true,
+            edge_hide_suppress_mode: EdgeHideSuppressMode::FullscreenOnly,
             magnetic_snap_enabled: true,
             magnetic_snap_threshold_px: 14,
             magnetic_snap_gap_px: 6,
@@ -1581,59 +1589,48 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
         }
 
         let primary_hwnd = HWND(vis_rects[0].0 as *mut c_void);
-        let Some((mon, work)) = monitor_rects_for_hwnd(primary_hwnd) else {
+        let Some((mon, _work)) = monitor_rects_for_hwnd(primary_hwnd) else {
             return;
         };
         let scale = window_dpi_scale(primary_hwnd);
-        let thresh = (18.0 * scale).round() as i32;
-
-        // 整组外包框
-        let mut g_left = i32::MAX;
-        let mut g_top = i32::MAX;
-        let mut g_right = i32::MIN;
-        let mut g_bottom = i32::MIN;
-        for (_, _, r) in &vis_rects {
-            g_left = g_left.min(r.left);
-            g_top = g_top.min(r.top);
-            g_right = g_right.max(r.right);
-            g_bottom = g_bottom.max(r.bottom);
-        }
-
-        let left_eligible = (work.left - mon.left).abs() <= 4
-            && !has_neighbor_monitor_outside(mon, DockEdge::Left)
-            && (g_left - mon.left).abs() <= thresh;
-        let right_eligible = (work.right - mon.right).abs() <= 4
-            && !has_neighbor_monitor_outside(mon, DockEdge::Right)
-            && (mon.right - g_right).abs() <= thresh;
-        let top_eligible = (work.top - mon.top).abs() <= 4
-            && !has_neighbor_monitor_outside(mon, DockEdge::Top)
-            && (g_top - mon.top).abs() <= thresh;
-        let bottom_eligible = (work.bottom - mon.bottom).abs() <= 4
-            && !has_neighbor_monitor_outside(mon, DockEdge::Bottom)
-            && (mon.bottom - g_bottom).abs() <= thresh;
-
-        let mut candidates: Vec<(DockEdge, i32)> = Vec::new();
-        if left_eligible {
-            candidates.push((DockEdge::Left, (g_left - mon.left).abs()));
-        }
-        if right_eligible {
-            candidates.push((DockEdge::Right, (mon.right - g_right).abs()));
-        }
-        if top_eligible {
-            candidates.push((DockEdge::Top, (g_top - mon.top).abs()));
-        }
-        if bottom_eligible {
-            candidates.push((DockEdge::Bottom, (mon.bottom - g_bottom).abs()));
-        }
-        candidates.sort_by_key(|c| c.1);
-
-        let chosen_edge = candidates.first().map(|c| c.0);
-        let (flush_dx, flush_dy) = match chosen_edge {
-            Some(DockEdge::Left) => (mon.left - g_left, 0),
-            Some(DockEdge::Right) => (mon.right - g_right, 0),
-            Some(DockEdge::Top) => (0, mon.top - g_top),
-            Some(DockEdge::Bottom) => (0, mon.bottom - g_bottom),
-            None => (0, 0),
+        let Some((chosen_edge, flush_dx, flush_dy, _g_box)) =
+            detect_group_dock_edge(&vis_rects, mon, scale)
+        else {
+            // 仅刷新边界与清除停靠
+            let mut flushed_map: Vec<(isize, String, (i32, i32, i32, i32))> = Vec::new();
+            for (mk, mwid, r) in vis_rects {
+                flushed_map.push((mk, mwid, (r.left, r.top, r.right, r.bottom)));
+            }
+            let ts = now_ms();
+            let mut release_zorder: Vec<(isize, bool)> = Vec::new();
+            if let Ok(mut map) = state_map().lock() {
+                for (mk, _, _) in &flushed_map {
+                    if let Some(st) = map.get_mut(mk) {
+                        st.docked_edge = None;
+                        st.dock_collapsed = false;
+                        if st.dock_popped_topmost {
+                            st.dock_popped_topmost = false;
+                            release_zorder.push((*mk, st.pinned));
+                        }
+                        st.expanded_rect = None;
+                        st.last_hover_ms = ts;
+                    }
+                }
+            }
+            for (rk, r_pinned) in release_zorder {
+                restore_hwnd_normal_zorder(HWND(rk as *mut c_void), r_pinned);
+            }
+            for (_, mwid, _) in flushed_map {
+                let _ = app_clone.emit(
+                    "widget:dock-state",
+                    DockStatePayload {
+                        widget_id: mwid,
+                        edge: None,
+                        collapsed: false,
+                    },
+                );
+            }
+            return;
         };
 
         let mut flushed_map: Vec<(isize, String, (i32, i32, i32, i32))> = Vec::new();
@@ -1657,27 +1654,15 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
         }
 
         let ts = now_ms();
-        let mut release_zorder: Vec<(isize, bool)> = Vec::new();
         if let Ok(mut map) = state_map().lock() {
             for (mk, _, flushed) in &flushed_map {
                 if let Some(st) = map.get_mut(mk) {
-                    st.docked_edge = chosen_edge;
+                    st.docked_edge = Some(chosen_edge);
                     st.dock_collapsed = false;
-                    if chosen_edge.is_none() && st.dock_popped_topmost {
-                        st.dock_popped_topmost = false;
-                        release_zorder.push((*mk, st.pinned));
-                    }
-                    st.expanded_rect = if chosen_edge.is_some() {
-                        Some(*flushed)
-                    } else {
-                        None
-                    };
+                    st.expanded_rect = Some(*flushed);
                     st.last_hover_ms = ts;
                 }
             }
-        }
-        for (rk, r_pinned) in release_zorder {
-            restore_hwnd_normal_zorder(HWND(rk as *mut c_void), r_pinned);
         }
 
         for (_, mwid, _) in flushed_map {
@@ -1685,12 +1670,299 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                 "widget:dock-state",
                 DockStatePayload {
                     widget_id: mwid,
-                    edge: chosen_edge,
+                    edge: Some(chosen_edge),
                     collapsed: false,
                 },
             );
         }
     });
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn detect_group_dock_edge(
+    rects: &[(isize, String, RECT)],
+    mon: RECT,
+    scale: f32,
+) -> Option<(DockEdge, i32, i32, (i32, i32, i32, i32))> {
+    let mut work_mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let hmon = MonitorFromWindow(HWND(rects[0].0 as *mut c_void), MONITOR_DEFAULTTONEAREST);
+    let work = if !hmon.is_invalid() && GetMonitorInfoW(hmon, &mut work_mi).as_bool() {
+        work_mi.rcWork
+    } else {
+        mon
+    };
+    let thresh = (18.0 * scale).round() as i32;
+
+    let mut g_left = i32::MAX;
+    let mut g_top = i32::MAX;
+    let mut g_right = i32::MIN;
+    let mut g_bottom = i32::MIN;
+    for (_, _, r) in rects {
+        g_left = g_left.min(r.left);
+        g_top = g_top.min(r.top);
+        g_right = g_right.max(r.right);
+        g_bottom = g_bottom.max(r.bottom);
+    }
+
+    let left_eligible = (work.left - mon.left).abs() <= 4
+        && !has_neighbor_monitor_outside(mon, DockEdge::Left)
+        && (g_left - mon.left).abs() <= thresh;
+    let right_eligible = (work.right - mon.right).abs() <= 4
+        && !has_neighbor_monitor_outside(mon, DockEdge::Right)
+        && (mon.right - g_right).abs() <= thresh;
+    let top_eligible = (work.top - mon.top).abs() <= 4
+        && !has_neighbor_monitor_outside(mon, DockEdge::Top)
+        && (g_top - mon.top).abs() <= thresh;
+    let bottom_eligible = (work.bottom - mon.bottom).abs() <= 4
+        && !has_neighbor_monitor_outside(mon, DockEdge::Bottom)
+        && (mon.bottom - g_bottom).abs() <= thresh;
+
+    let mut candidates: Vec<(DockEdge, i32)> = Vec::new();
+    if left_eligible {
+        candidates.push((DockEdge::Left, (g_left - mon.left).abs()));
+    }
+    if right_eligible {
+        candidates.push((DockEdge::Right, (mon.right - g_right).abs()));
+    }
+    if top_eligible {
+        candidates.push((DockEdge::Top, (g_top - mon.top).abs()));
+    }
+    if bottom_eligible {
+        candidates.push((DockEdge::Bottom, (mon.bottom - g_bottom).abs()));
+    }
+    candidates.sort_by_key(|c| c.1);
+
+    let chosen_edge = candidates.first().map(|c| c.0)?;
+    let (flush_dx, flush_dy) = match chosen_edge {
+        DockEdge::Left => (mon.left - g_left, 0),
+        DockEdge::Right => (mon.right - g_right, 0),
+        DockEdge::Top => (0, mon.top - g_top),
+        DockEdge::Bottom => (0, mon.bottom - g_bottom),
+    };
+    Some((
+        chosen_edge,
+        flush_dx,
+        flush_dy,
+        (
+            g_left + flush_dx,
+            g_top + flush_dy,
+            g_right + flush_dx,
+            g_bottom + flush_dy,
+        ),
+    ))
+}
+
+pub fn get_widget_dock_state_snapshot(widget_id: &str) -> DockStatePayload {
+    if let Ok(map) = state_map().lock() {
+        for st in map.values() {
+            if st.widget_id == widget_id {
+                return DockStatePayload {
+                    widget_id: widget_id.to_string(),
+                    edge: st.docked_edge,
+                    collapsed: st.dock_collapsed,
+                };
+            }
+        }
+    }
+    DockStatePayload {
+        widget_id: widget_id.to_string(),
+        edge: None,
+        collapsed: false,
+    }
+}
+
+/// 启动时必须在主线程批量执行：
+/// 对于启动前已贴边的单窗口/绑定组，直接先移至收起边缘位并关闭模糊后再静默 show，
+/// 彻底避免启动时先在展开位置闪现或弹出再收回。
+#[cfg(target_os = "windows")]
+pub fn finalize_startup_widgets_on_main_thread(app: &AppHandle, visible_widget_ids: Vec<String>) {
+    let cfg = get_native_interaction_config();
+    struct StartupWidgetInfo {
+        key: isize,
+        widget_id: String,
+        pinned: bool,
+        widget_edge_hide: bool,
+        rect: RECT,
+        win: WebviewWindow,
+    }
+
+    let mut units: HashMap<DockUnitKey, Vec<StartupWidgetInfo>> = HashMap::new();
+    let mut unit_order: Vec<DockUnitKey> = Vec::new();
+
+    for wid in visible_widget_ids {
+        let Some(win) = app.get_webview_window(&wid) else {
+            continue;
+        };
+        let Ok(hwnd) = raw_hwnd_from_window(&win) else {
+            continue;
+        };
+        let key = hwnd.0 as isize;
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            let _ = win.show();
+            continue;
+        }
+        let (pinned, widget_edge_hide, snap_group_id) = state_map()
+            .lock()
+            .ok()
+            .and_then(|map| {
+                map.get(&key)
+                    .map(|st| (st.pinned, st.widget_edge_hide, st.snap_group_id.clone()))
+            })
+            .unwrap_or((true, true, None));
+
+        let ukey = match snap_group_id {
+            Some(gid) => DockUnitKey::Group(gid),
+            None => DockUnitKey::Single(key),
+        };
+        if !units.contains_key(&ukey) {
+            unit_order.push(ukey.clone());
+        }
+        units.entry(ukey).or_default().push(StartupWidgetInfo {
+            key,
+            widget_id: wid,
+            pinned,
+            widget_edge_hide,
+            rect,
+            win,
+        });
+    }
+
+    let ts = now_ms();
+    for ukey in unit_order {
+        let Some(members) = units.remove(&ukey) else {
+            continue;
+        };
+        if members.is_empty() {
+            continue;
+        }
+        let effective_edge_hide =
+            cfg.edge_hide_enabled && members.iter().all(|m| m.widget_edge_hide);
+        let vis_rects: Vec<(isize, String, RECT)> = members
+            .iter()
+            .map(|m| (m.key, m.widget_id.clone(), m.rect))
+            .collect();
+        let primary_hwnd = HWND(members[0].key as *mut c_void);
+        let scale = window_dpi_scale(primary_hwnd);
+        let mon_opt = monitor_rects_for_hwnd(primary_hwnd).map(|(m, _)| m);
+
+        let dock_decision = if effective_edge_hide {
+            mon_opt.and_then(|mon| {
+                unsafe { detect_group_dock_edge(&vis_rects, mon, scale) }
+                    .map(|(edge, fdx, fdy, gbox)| (edge, mon, fdx, fdy, gbox))
+            })
+        } else {
+            None
+        };
+
+        if let Some((edge, mon, flush_dx, flush_dy, (fg_l, fg_t, fg_r, fg_b))) = dock_decision {
+            let peek_phys = ((cfg.edge_peek_px as f32) * scale).round().max(4.0) as i32;
+            let (collapse_dx, collapse_dy) = match edge {
+                DockEdge::Left => ((mon.left + peek_phys) - fg_r, 0),
+                DockEdge::Right => ((mon.right - peek_phys) - fg_l, 0),
+                DockEdge::Top => (0, (mon.top + peek_phys) - fg_b),
+                DockEdge::Bottom => (0, (mon.bottom - peek_phys) - fg_t),
+            };
+
+            let expanded_list: Vec<(isize, (i32, i32, i32, i32))> = members
+                .iter()
+                .map(|m| {
+                    (
+                        m.key,
+                        (
+                            m.rect.left + flush_dx,
+                            m.rect.top + flush_dy,
+                            m.rect.right + flush_dx,
+                            m.rect.bottom + flush_dy,
+                        ),
+                    )
+                })
+                .collect();
+
+            // 必须在移动/显示前写入折叠状态，避免移动事件覆盖持久化坐标
+            if let Ok(mut map) = state_map().lock() {
+                for (mk, flushed) in &expanded_list {
+                    if let Some(st) = map.get_mut(mk) {
+                        st.docked_edge = Some(edge);
+                        st.dock_collapsed = true;
+                        st.dock_animating = false;
+                        st.dock_popped_topmost = false;
+                        st.expanded_rect = Some(*flushed);
+                        st.last_hover_ms = ts;
+                    }
+                }
+            }
+
+            for (m, (_, flushed)) in members.iter().zip(expanded_list.iter()) {
+                crate::vibrancy::set_dock_collapsed_on_main_thread(m.key, true);
+                let hwnd = HWND(m.key as *mut c_void);
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND::default(),
+                        flushed.0 + collapse_dx,
+                        flushed.1 + collapse_dy,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                let _ = m.win.show();
+                unsafe {
+                    if m.pinned {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_BOTTOM,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                let _ = app.emit(
+                    "widget:dock-state",
+                    DockStatePayload {
+                        widget_id: m.widget_id.clone(),
+                        edge: Some(edge),
+                        collapsed: true,
+                    },
+                );
+            }
+        } else {
+            for m in members {
+                let _ = m.win.show();
+                crate::vibrancy::sync_blur_bounds_for_window_on_main_thread(&m.win);
+                let hwnd = HWND(m.key as *mut c_void);
+                unsafe {
+                    if m.pinned {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_BOTTOM,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn finalize_startup_widgets_on_main_thread(app: &AppHandle, visible_widget_ids: Vec<String>) {
+    for wid in visible_widget_ids {
+        if let Some(win) = app.get_webview_window(&wid) {
+            let _ = win.show();
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1913,6 +2185,164 @@ unsafe fn is_foreground_fullscreen_on_monitor(target_mon: RECT, our_pid: u32) ->
         has_visible_taskbar,
         shell_fullscreen_state,
     )
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn is_window_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked: u32 = 0;
+    DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut c_void,
+        std::mem::size_of::<u32>() as u32,
+    )
+    .is_ok()
+        && cloaked != 0
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn is_hwnd_active_desktop_host(hwnd: HWND) -> bool {
+    let mut class_buf = [0u16; 64];
+    let len = GetClassNameW(hwnd, &mut class_buf);
+    if len <= 0 {
+        return false;
+    }
+    let name = String::from_utf16_lossy(&class_buf[..len as usize]);
+    if name == "Progman" {
+        return true;
+    }
+    if name == "WorkerW" {
+        return FindWindowExW(
+            hwnd,
+            HWND::default(),
+            w!("SHELLDLL_DefView"),
+            PCWSTR::null(),
+        )
+        .is_ok_and(|h| !h.0.is_null());
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn has_maximized_window_on_monitor(target_mon: RECT, our_pid: u32) -> bool {
+    struct EnumMaxCtx {
+        target_mon: RECT,
+        our_pid: u32,
+        found: bool,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut EnumMaxCtx);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        if is_hwnd_active_desktop_host(hwnd) {
+            return BOOL(0);
+        }
+        if IsIconic(hwnd).as_bool()
+            || is_hwnd_owned_by_pid(hwnd, ctx.our_pid)
+            || is_hwnd_desktop_or_taskbar(hwnd)
+            || is_window_cloaked(hwnd)
+        {
+            return BOOL(1);
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_invalid() {
+            return BOOL(1);
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return BOOL(1);
+        }
+        if mi.rcMonitor.left != ctx.target_mon.left
+            || mi.rcMonitor.top != ctx.target_mon.top
+            || mi.rcMonitor.right != ctx.target_mon.right
+            || mi.rcMonitor.bottom != ctx.target_mon.bottom
+        {
+            return BOOL(1);
+        }
+
+        let is_zoomed = IsZoomed(hwnd).as_bool();
+        let mut rect = RECT::default();
+        let got_dwm = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok();
+        if !got_dwm && GetWindowRect(hwnd, &mut rect).is_err() {
+            return BOOL(1);
+        }
+
+        if evaluate_maximized_rect(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (
+                mi.rcWork.left,
+                mi.rcWork.top,
+                mi.rcWork.right,
+                mi.rcWork.bottom,
+            ),
+            is_zoomed,
+        ) {
+            ctx.found = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut ctx = EnumMaxCtx {
+        target_mon,
+        our_pid,
+        found: false,
+    };
+    let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut EnumMaxCtx as isize));
+    ctx.found
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn should_suppress_edge_popout_on_monitor(
+    target_mon: RECT,
+    mode: EdgeHideSuppressMode,
+    our_pid: u32,
+) -> bool {
+    if mode == EdgeHideSuppressMode::None {
+        return false;
+    }
+    let fg = GetForegroundWindow();
+    if !fg.0.is_null() {
+        let root = GetAncestor(fg, GA_ROOT);
+        if is_hwnd_desktop_shell(fg) || (!root.0.is_null() && is_hwnd_desktop_shell(root)) {
+            return false;
+        }
+    }
+    if is_foreground_fullscreen_on_monitor(target_mon, our_pid) {
+        return true;
+    }
+    if mode == EdgeHideSuppressMode::FullscreenOrMaximized {
+        return has_maximized_window_on_monitor(target_mon, our_pid);
+    }
+    false
+}
+
+fn evaluate_maximized_rect(
+    rect: (i32, i32, i32, i32),
+    work: (i32, i32, i32, i32),
+    is_zoomed: bool,
+) -> bool {
+    if is_zoomed {
+        return true;
+    }
+    let (rl, rt, rr, rb) = rect;
+    let (wl, wt, wr, wb) = work;
+    rl <= wl + 4 && rt <= wt + 4 && rr >= wr - 4 && rb >= wb - 4
 }
 
 fn evaluate_fullscreen_rect(
@@ -2340,11 +2770,17 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                     };
 
                     let any_pinned = active.iter().any(|(_, st, _, _, _)| st.pinned);
-                    let suppress_fullscreen = in_trigger
-                        && cfg.edge_hide_suppress_in_fullscreen
-                        && unsafe { is_foreground_fullscreen_on_monitor(mon, our_pid) };
+                    let suppress_popout = in_trigger
+                        && cfg.edge_hide_suppress_mode != EdgeHideSuppressMode::None
+                        && unsafe {
+                            should_suppress_edge_popout_on_monitor(
+                                mon,
+                                cfg.edge_hide_suppress_mode,
+                                our_pid,
+                            )
+                        };
                     let hover_ok = in_trigger
-                        && !suppress_fullscreen
+                        && !suppress_popout
                         && (!any_pinned
                             || unsafe {
                                 is_trigger_point_accessible(
@@ -2493,7 +2929,7 @@ pub fn get_primary_work_area_logical(_scale_fallback: f64) -> Option<(f64, f64, 
 
 #[cfg(test)]
 mod tests {
-    use super::evaluate_fullscreen_rect;
+    use super::{evaluate_fullscreen_rect, evaluate_maximized_rect};
 
     #[test]
     fn detects_borderless_or_f11_fullscreen_on_target_monitor() {
@@ -2547,6 +2983,33 @@ mod tests {
             false,
             true,
             true
+        ));
+    }
+
+    #[test]
+    fn detects_zoomed_window_in_maximized_mode() {
+        assert!(evaluate_maximized_rect(
+            (0, 0, 1920, 1032),
+            (0, 0, 1920, 1032),
+            true
+        ));
+    }
+
+    #[test]
+    fn detects_custom_borderless_window_filling_work_area() {
+        assert!(evaluate_maximized_rect(
+            (0, 0, 1920, 1032),
+            (0, 0, 1920, 1032),
+            false
+        ));
+    }
+
+    #[test]
+    fn ignores_non_maximized_floating_window() {
+        assert!(!evaluate_maximized_rect(
+            (120, 80, 1400, 900),
+            (0, 0, 1920, 1032),
+            false
         ));
     }
 }

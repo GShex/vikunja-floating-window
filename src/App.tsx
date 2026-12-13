@@ -363,8 +363,16 @@ export const App: React.FC = () => {
       })
       .catch(console.error);
 
-    invoke<PersistedLayoutState>('get_layout_state')
-      .then((data) => {
+    const layoutPromise = invoke<PersistedLayoutState>('get_layout_state');
+    const dockPromise = isWidgetWindow
+      ? invoke<DockStatePayload>('get_widget_dock_state', { widgetId: windowLabel }).catch(() => null)
+      : Promise.resolve(null);
+
+    Promise.all([layoutPromise, dockPromise])
+      .then(([data, initialDock]) => {
+        if (initialDock && initialDock.widgetId === windowLabel) {
+          setDockState(initialDock);
+        }
         setLayout(data);
         if (!isEditorWindow && !isReminderWindow && data?.weatherConfig) {
           setLiveWeatherConfig(data.weatherConfig);

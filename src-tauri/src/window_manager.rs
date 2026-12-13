@@ -1,10 +1,12 @@
 use crate::desktop_embed::{
     attach_to_desktop_on_main_thread, enumerate_system_fonts, evaluate_window_edge_dock,
-    find_snapped_widget_cluster, get_primary_work_area_logical, is_foreground_owned_by,
+    finalize_startup_widgets_on_main_thread, find_snapped_widget_cluster,
+    get_primary_work_area_logical, get_widget_dock_state_snapshot, is_foreground_owned_by,
     is_widget_busy_for_bounds, native_start_move_drag, native_start_resize_drag,
     release_all_dock_topmost, set_native_interaction_config, set_pinned_state,
     set_widget_edge_hide, set_widget_edge_hide_only, set_widget_min_size, set_widget_popup_open,
-    set_widget_snap_group, set_window_visibility_controlled, NativeInteractionConfig,
+    set_widget_snap_group, set_window_visibility_controlled, DockStatePayload,
+    EdgeHideSuppressMode, NativeInteractionConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -416,6 +418,8 @@ pub struct GeneralConfig {
     pub edge_hide_on_outside_click: bool,
     #[serde(default = "default_visible")]
     pub edge_hide_suppress_in_fullscreen: bool,
+    #[serde(default)]
+    pub edge_hide_suppress_mode: Option<String>,
     #[serde(default = "default_visible")]
     pub magnetic_snap_enabled: bool,
     #[serde(default = "default_magnetic_snap_threshold")]
@@ -444,6 +448,7 @@ impl Default for GeneralConfig {
             edge_hide_delay_ms: default_edge_hide_delay_ms(),
             edge_hide_on_outside_click: true,
             edge_hide_suppress_in_fullscreen: true,
+            edge_hide_suppress_mode: Some("fullscreen".to_string()),
             magnetic_snap_enabled: true,
             magnetic_snap_threshold: default_magnetic_snap_threshold(),
             magnetic_snap_gap: default_magnetic_snap_gap(),
@@ -458,13 +463,28 @@ impl Default for GeneralConfig {
 }
 
 impl GeneralConfig {
+    pub fn effective_edge_hide_suppress_mode(&self) -> EdgeHideSuppressMode {
+        match self.edge_hide_suppress_mode.as_deref() {
+            Some("none") => EdgeHideSuppressMode::None,
+            Some("maximized") => EdgeHideSuppressMode::FullscreenOrMaximized,
+            Some("fullscreen") => EdgeHideSuppressMode::FullscreenOnly,
+            _ => {
+                if self.edge_hide_suppress_in_fullscreen {
+                    EdgeHideSuppressMode::FullscreenOnly
+                } else {
+                    EdgeHideSuppressMode::None
+                }
+            }
+        }
+    }
+
     pub fn to_native_interaction(&self) -> NativeInteractionConfig {
         NativeInteractionConfig {
             edge_hide_enabled: self.edge_hide_enabled,
             edge_peek_px: self.edge_peek_width.clamp(3, 16) as i32,
             edge_hide_delay_ms: self.edge_hide_delay_ms.clamp(100, 30000) as u64,
             edge_hide_on_outside_click: self.edge_hide_on_outside_click,
-            edge_hide_suppress_in_fullscreen: self.edge_hide_suppress_in_fullscreen,
+            edge_hide_suppress_mode: self.effective_edge_hide_suppress_mode(),
             magnetic_snap_enabled: self.magnetic_snap_enabled,
             magnetic_snap_threshold_px: self.magnetic_snap_threshold.clamp(4, 32) as i32,
             magnetic_snap_gap_px: self.magnetic_snap_gap.clamp(0, 20) as i32,
@@ -777,9 +797,22 @@ pub fn ensure_sync_leader(app: &AppHandle) -> Option<String> {
     next
 }
 
-pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Result<WebviewWindow, String> {
+pub fn spawn_widget_window(
+    app: &AppHandle,
+    config: &WidgetInstanceConfig,
+) -> Result<WebviewWindow, String> {
+    spawn_widget_window_internal(app, config, true)
+}
+
+fn spawn_widget_window_internal(
+    app: &AppHandle,
+    config: &WidgetInstanceConfig,
+    auto_show: bool,
+) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window(&config.id) {
-        let _ = set_window_visibility_controlled(&existing, true);
+        if auto_show {
+            let _ = set_window_visibility_controlled(&existing, true);
+        }
         return Ok(existing);
     }
 
@@ -796,6 +829,7 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
         .skip_taskbar(true)
         .resizable(false)
         .maximizable(false)
+        .focused(false)
         .visible(false)
         .position(config.bounds.x, config.bounds.y)
         .inner_size(init_w, init_h)
@@ -822,20 +856,22 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
     let widget_id = config.id.clone();
     let wid_for_main = config.id.clone();
 
-    let _ = window.run_on_main_thread(move || {
-        let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
-        crate::vibrancy::ensure_window_blur_for_window_on_main_thread(&win_for_main, init_blur);
-        set_widget_min_size(&wid_for_main, min_w, min_h);
-        set_widget_snap_group(&wid_for_main, snap_group_id.clone());
-        if should_show {
-            let _ = win_for_main.show();
+    if auto_show {
+        let _ = window.run_on_main_thread(move || {
             let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
-            crate::vibrancy::sync_blur_bounds_for_window_on_main_thread(&win_for_main);
+            crate::vibrancy::ensure_window_blur_for_window_on_main_thread(&win_for_main, init_blur);
             set_widget_min_size(&wid_for_main, min_w, min_h);
-            set_widget_snap_group(&wid_for_main, snap_group_id);
-            evaluate_window_edge_dock(&app_for_main, &wid_for_main);
-        }
-    });
+            set_widget_snap_group(&wid_for_main, snap_group_id.clone());
+            if should_show {
+                let _ = win_for_main.show();
+                let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
+                crate::vibrancy::sync_blur_bounds_for_window_on_main_thread(&win_for_main);
+                set_widget_min_size(&wid_for_main, min_w, min_h);
+                set_widget_snap_group(&wid_for_main, snap_group_id);
+                evaluate_window_edge_dock(&app_for_main, &wid_for_main);
+            }
+        });
+    }
 
     // 监听移动与尺寸变更以更新逻辑像素坐标持久化
     let app_for_event = app_handle.clone();
@@ -903,26 +939,59 @@ pub fn restore_all_widgets(app: &AppHandle) {
         guard.map(|g| g.widgets.clone()).unwrap_or_default()
     };
 
-    let mut group_leaders: Vec<String> = Vec::new();
-    let mut seen_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
+    struct StartupInit {
+        win: WebviewWindow,
+        id: String,
+        pinned: bool,
+        widget_edge_hide: bool,
+        init_blur: u8,
+        min_w: f64,
+        min_h: f64,
+        snap_group_id: Option<String>,
+        visible: bool,
+    }
+
+    let state = app.state::<WindowManagerState>();
+    let mut items: Vec<StartupInit> = Vec::new();
     for cfg in &configs {
-        let _ = spawn_widget_window(app, cfg);
-        if cfg.visible {
-            if let Some(ref gid) = cfg.snap_group_id {
-                if seen_groups.insert(gid.clone()) {
-                    group_leaders.push(cfg.id.clone());
-                }
-            }
+        if let Ok(win) = spawn_widget_window_internal(app, cfg, false) {
+            let (min_w, min_h) = min_size_for_mode(cfg.view_mode);
+            let init_blur = state.effective_theme_for(&cfg.id).blur_intensity;
+            items.push(StartupInit {
+                win,
+                id: cfg.id.clone(),
+                pinned: cfg.pinned_to_desktop,
+                widget_edge_hide: cfg.edge_hide_enabled,
+                init_blur,
+                min_w,
+                min_h,
+                snap_group_id: cfg.snap_group_id.clone(),
+                visible: cfg.visible,
+            });
         }
     }
 
-    if !group_leaders.is_empty() {
+    if !items.is_empty() {
         let app_c = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(180)).await;
-            for wid in group_leaders {
-                evaluate_window_edge_dock(&app_c, &wid);
+        let _ = app.run_on_main_thread(move || {
+            let mut visible_ids: Vec<String> = Vec::new();
+            for item in items {
+                let _ = attach_to_desktop_on_main_thread(
+                    &item.win,
+                    item.pinned,
+                    item.widget_edge_hide,
+                );
+                crate::vibrancy::ensure_window_blur_for_window_on_main_thread(
+                    &item.win,
+                    item.init_blur,
+                );
+                set_widget_min_size(&item.id, item.min_w, item.min_h);
+                set_widget_snap_group(&item.id, item.snap_group_id);
+                if item.visible {
+                    visible_ids.push(item.id);
+                }
             }
+            finalize_startup_widgets_on_main_thread(&app_c, visible_ids);
         });
     }
 }
@@ -1508,14 +1577,26 @@ pub fn update_weather_config(app: AppHandle, weather_config: WeatherConfig) -> R
 }
 
 #[tauri::command]
+pub fn get_widget_dock_state(widget_id: String) -> DockStatePayload {
+    get_widget_dock_state_snapshot(&widget_id)
+}
+
+#[tauri::command]
 pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> Result<(), String> {
     let trimmed_due = general_config.default_due_time.trim().to_string();
+    let resolved_mode = general_config.effective_edge_hide_suppress_mode();
+    let mode_str = match resolved_mode {
+        EdgeHideSuppressMode::None => "none",
+        EdgeHideSuppressMode::FullscreenOnly => "fullscreen",
+        EdgeHideSuppressMode::FullscreenOrMaximized => "maximized",
+    };
     let sanitized = GeneralConfig {
         edge_hide_enabled: general_config.edge_hide_enabled,
         edge_peek_width: general_config.edge_peek_width.clamp(3, 16),
         edge_hide_delay_ms: general_config.edge_hide_delay_ms.clamp(100, 30000),
         edge_hide_on_outside_click: general_config.edge_hide_on_outside_click,
-        edge_hide_suppress_in_fullscreen: general_config.edge_hide_suppress_in_fullscreen,
+        edge_hide_suppress_in_fullscreen: resolved_mode != EdgeHideSuppressMode::None,
+        edge_hide_suppress_mode: Some(mode_str.to_string()),
         magnetic_snap_enabled: general_config.magnetic_snap_enabled,
         magnetic_snap_threshold: general_config.magnetic_snap_threshold.clamp(4, 32),
         magnetic_snap_gap: general_config.magnetic_snap_gap.clamp(0, 20),

@@ -26,7 +26,8 @@ use window_manager::{
     bind_snapped_widgets, clear_reminder_alerts, close_filter_popover, close_task_editor,
     close_widget_window, create_new_widget, create_widget_window, delete_custom_theme_preset,
     dismiss_reminder_alert, get_active_reminders, get_editor_context, get_filter_context,
-    get_layout_state, get_settings_context, get_sync_leader, hide_widget_window, list_system_fonts,
+    get_layout_state, get_settings_context, get_sync_leader, get_widget_dock_state,
+    hide_widget_window, list_system_fonts,
     open_external_url, open_settings, open_settings_window, open_task_editor, preview_global_theme,
     preview_widget_config, reset_all_widgets_to_center, resize_filter_popover, restore_all_widgets,
     save_custom_theme_preset, send_test_reminder, set_all_widgets_pinned, set_widget_popup_state,
@@ -203,6 +204,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_layout_state,
+            get_widget_dock_state,
             get_settings_context,
             get_sync_leader,
             list_system_fonts,

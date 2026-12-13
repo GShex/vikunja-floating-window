@@ -73,6 +73,7 @@ export const DEFAULT_WEATHER_CONFIG: WeatherConfig = {
 };
 
 export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
+export type EdgeHideSuppressMode = 'none' | 'fullscreen' | 'maximized';
 export type WeekStartDay = 'monday' | 'sunday';
 export type ReminderDeliveryMode = 'floating_popup' | 'system' | 'both';
 export type ReminderPopupPosition = 'bottom_right' | 'top_right' | 'center';
@@ -129,6 +130,7 @@ export interface GeneralConfig {
   edgeHideDelayMs: number;
   edgeHideOnOutsideClick?: boolean;
   edgeHideSuppressInFullscreen?: boolean;
+  edgeHideSuppressMode?: EdgeHideSuppressMode;
   magneticSnapEnabled: boolean;
   magneticSnapThreshold: number;
   magneticSnapGap: number;
@@ -146,6 +148,7 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   edgeHideDelayMs: 320,
   edgeHideOnOutsideClick: true,
   edgeHideSuppressInFullscreen: true,
+  edgeHideSuppressMode: 'fullscreen',
   magneticSnapEnabled: true,
   magneticSnapThreshold: 14,
   magneticSnapGap: 6,

@@ -21,6 +21,7 @@ import {
 import dayjs from 'dayjs';
 import {
   DEFAULT_GENERAL_CONFIG,
+  EdgeHideSuppressMode,
   GeneralConfig,
   WeatherConfig,
   WeatherProviderId,
@@ -86,6 +87,24 @@ const DEFAULT_REMINDER_OPTIONS = [
   { label: '提前30分', period: -1800 },
   { label: '提前1小时', period: -3600 },
   { label: '提前1天', period: -86400 },
+];
+
+const EDGE_HIDE_SUPPRESS_OPTIONS: {
+  id: EdgeHideSuppressMode;
+  label: string;
+  title: string;
+}[] = [
+  { id: 'none', label: '关闭', title: '任意场景下鼠标贴边均可弹出' },
+  {
+    id: 'fullscreen',
+    label: '仅全屏',
+    title: '仅在全屏视频、游戏、浏览器 F11 等全屏场景下不弹出',
+  },
+  {
+    id: 'maximized',
+    label: '全屏及最大化',
+    title: '全屏或任意页面窗口展开最大化时均不弹出',
+  },
 ];
 
 export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
@@ -231,6 +250,7 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
                 edgeHideDelayMs: DEFAULT_GENERAL_CONFIG.edgeHideDelayMs,
                 edgeHideOnOutsideClick: DEFAULT_GENERAL_CONFIG.edgeHideOnOutsideClick,
                 edgeHideSuppressInFullscreen: DEFAULT_GENERAL_CONFIG.edgeHideSuppressInFullscreen,
+                edgeHideSuppressMode: DEFAULT_GENERAL_CONFIG.edgeHideSuppressMode,
                 magneticSnapEnabled: DEFAULT_GENERAL_CONFIG.magneticSnapEnabled,
                 magneticSnapThreshold: DEFAULT_GENERAL_CONFIG.magneticSnapThreshold,
                 magneticSnapGap: DEFAULT_GENERAL_CONFIG.magneticSnapGap,
@@ -355,20 +375,40 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
                 />
               </label>
 
-              <label className="flex cursor-pointer items-center justify-between border-t border-white/10 pt-2">
-                <span className="text-[11px] text-slate-200">检测到前台全屏时不弹出</span>
-                <input
-                  type="checkbox"
-                  checked={generalConfig.edgeHideSuppressInFullscreen ?? true}
-                  onChange={(e) =>
-                    onUpdateGeneralConfig({
-                      ...generalConfig,
-                      edgeHideSuppressInFullscreen: e.target.checked,
-                    })
-                  }
-                  className="h-4 w-4 shrink-0 cursor-pointer"
-                />
-              </label>
+              <div className="space-y-1.5 border-t border-white/10 pt-2">
+                <div className="text-[11px] text-slate-200">前台防误触不弹出</div>
+                <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-white/5 p-1">
+                  {EDGE_HIDE_SUPPRESS_OPTIONS.map((opt) => {
+                    const activeMode: EdgeHideSuppressMode =
+                      generalConfig.edgeHideSuppressMode ??
+                      (generalConfig.edgeHideSuppressInFullscreen === false
+                        ? 'none'
+                        : 'fullscreen');
+                    const active = activeMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.title}
+                        onClick={() =>
+                          onUpdateGeneralConfig({
+                            ...generalConfig,
+                            edgeHideSuppressMode: opt.id,
+                            edgeHideSuppressInFullscreen: opt.id !== 'none',
+                          })
+                        }
+                        className={`rounded border py-1 text-[10.5px] transition ${
+                          active
+                            ? 'accent-soft-active font-medium'
+                            : 'border-transparent text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
         </div>

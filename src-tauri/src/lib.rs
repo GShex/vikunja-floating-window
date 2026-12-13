@@ -4,7 +4,6 @@ pub mod holiday_store;
 pub mod reminder_daemon;
 pub mod snapshot_store;
 pub mod vibrancy;
-pub mod wallpaper;
 pub mod window_manager;
 
 use credential::{
@@ -19,27 +18,23 @@ use snapshot_store::{
     merge_vikunja_server_snapshot, set_vikunja_snapshot, set_vikunja_sync_status,
     SnapshotStoreState,
 };
-use wallpaper::{
-    get_desktop_wallpaper, get_monitors_layout, get_wallpaper_version, WallpaperCacheState,
-};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, RunEvent};
 use window_manager::{
-    begin_interactive_move_resize, bind_snapped_widgets, clear_reminder_alerts,
-    close_filter_popover, close_task_editor, close_widget_window, create_new_widget,
-    create_widget_window, delete_custom_theme_preset, dismiss_reminder_alert,
-    end_interactive_move_resize, get_active_reminders, get_editor_context, get_filter_context,
+    bind_snapped_widgets, clear_reminder_alerts, close_filter_popover, close_task_editor,
+    close_widget_window, create_new_widget, create_widget_window, delete_custom_theme_preset,
+    dismiss_reminder_alert, get_active_reminders, get_editor_context, get_filter_context,
     get_layout_state, get_settings_context, get_sync_leader, hide_widget_window, list_system_fonts,
     open_external_url, open_settings, open_settings_window, open_task_editor, preview_global_theme,
     preview_widget_config, reset_all_widgets_to_center, resize_filter_popover, restore_all_widgets,
     save_custom_theme_preset, send_test_reminder, set_all_widgets_pinned, set_widget_popup_state,
-    set_window_backdrop, snooze_reminder_alert, start_widget_drag, start_widget_resize,
-    toggle_all_widgets_visibility, toggle_filter_popover, unbind_widget_group,
-    update_default_reminders, update_editor_preferences, update_general_config,
-    update_global_theme, update_notification_config, update_project_colors, update_weather_config,
-    update_widget_config, ViewMode, WindowManagerState,
+    snooze_reminder_alert, start_widget_drag, start_widget_resize, toggle_all_widgets_visibility,
+    toggle_filter_popover, unbind_widget_group, update_default_reminders,
+    update_editor_preferences, update_general_config, update_global_theme,
+    update_notification_config, update_project_colors, update_weather_config, update_widget_config,
+    ViewMode, WindowManagerState,
 };
 
 fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -96,9 +91,6 @@ fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .register_uri_scheme_protocol("wallpaper", |ctx, _request| {
-            wallpaper::handle_wallpaper_protocol(ctx.app_handle())
-        })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             toggle_all_widgets_visibility(app, true);
             if let Some(settings_win) =
@@ -121,11 +113,9 @@ pub fn run() {
             let wm_state = WindowManagerState::load_or_init(handle);
             let snap_state = SnapshotStoreState::load_or_init(handle);
             let holiday_state = HolidayStoreState::load_or_init(handle);
-            let wallpaper_state = WallpaperCacheState::default();
             app.manage(wm_state);
             app.manage(snap_state);
             app.manage(holiday_state);
-            app.manage(wallpaper_state);
 
             restore_all_widgets(handle);
             desktop_embed::start_edge_dock_daemon(handle.clone());
@@ -246,15 +236,9 @@ pub fn run() {
             get_filter_context,
             close_filter_popover,
             open_external_url,
-            get_wallpaper_version,
-            get_desktop_wallpaper,
-            get_monitors_layout,
             create_widget_window,
             hide_widget_window,
             close_widget_window,
-            set_window_backdrop,
-            begin_interactive_move_resize,
-            end_interactive_move_resize,
             open_settings,
             save_vikunja_credentials,
             load_vikunja_credentials,

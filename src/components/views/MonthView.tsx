@@ -1,9 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
 import dayjs from 'dayjs';
-import { Check, Plus, Repeat, X } from 'lucide-react';
+import { Check, Plus, Repeat } from 'lucide-react';
 import { VikunjaProject, VikunjaTask } from '../../types/vikunja';
 import { WidgetThemeConfig } from '../../types/widget';
 import { getChineseCalendarInfo } from '../../utils/chineseLunar';
@@ -16,17 +15,14 @@ import {
 import {
   CalendarDayCell,
   SpanningBarSegment,
+  computeTaskBarLayout,
   getTaskFontOpticalStyle,
   getTaskSpanRange,
   layoutMonthTasks,
   resolveTaskBarStyle,
   resolveTaskColor,
 } from '../../utils/calendarGrid';
-import {
-  POPOVER_TRANSITION_CLASS,
-  getPopoverVisibilityClass,
-  usePopoverPresence,
-} from '../../utils/usePopoverPresence';
+import { DayTasksPopover } from '../layout/DayTasksPopover';
 
 const WEEKDAY_HEADERS = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
 
@@ -37,9 +33,10 @@ interface MonthViewProps {
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
+  taskBarHeight?: number | null;
+  taskBarHeightAuto?: boolean;
   showChineseCalendar: boolean;
   showWeather: boolean;
-  createTriggerMode?: 'click_selected' | 'double_click';
   onSelectDate: (dateKey: string) => void;
   onCreateAtDate: (dateKey: string, anchorEl: HTMLElement) => void;
   onEditTask: (task: VikunjaTask, anchorEl: HTMLElement) => void;
@@ -134,7 +131,8 @@ const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
         e.stopPropagation();
         onClick(e.currentTarget);
       }}
-      className="widget-task-text group relative flex cursor-pointer items-center gap-1 rounded-[2px] px-1.5 leading-none transition hover:brightness-105"
+      onDoubleClick={(e) => e.stopPropagation()}
+      className="widget-task-text group relative flex shrink-0 cursor-pointer items-center gap-1 rounded-[2px] px-1.5 leading-none transition hover:brightness-105"
       title={task.title}
     >
       {/* 头部左边缘拖动手柄 */}
@@ -165,7 +163,8 @@ const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
           e.stopPropagation();
           onToggleDone();
         }}
-        className={`flex h-2.5 w-2.5 shrink-0 items-center justify-center rounded-[2px] border border-current/45 transition ${
+        onDoubleClick={(e) => e.stopPropagation()}
+        className={`relative z-30 flex h-2.5 w-2.5 shrink-0 items-center justify-center rounded-[2px] border border-current/45 transition ${
           task.done ? 'bg-current/20' : 'opacity-70 group-hover:opacity-100'
         }`}
       >
@@ -210,6 +209,7 @@ interface DraggableSpanBarProps {
   topPx: number;
   hiddenForResize: boolean;
   onClick: (el: HTMLElement) => void;
+  onToggleDone: () => void;
   onStartResize: (
     task: VikunjaTask,
     edge: 'start' | 'end',
@@ -227,6 +227,7 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
   topPx,
   hiddenForResize,
   onClick,
+  onToggleDone,
   onStartResize,
 }) => {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
@@ -255,6 +256,7 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
         e.stopPropagation();
         onClick(e.currentTarget);
       }}
+      onDoubleClick={(e) => e.stopPropagation()}
       style={{
         left: `calc(${leftPct}% + ${seg.continuesLeft ? 0 : 4}px)`,
         width: `calc(${widthPct}% - ${(seg.continuesLeft ? 0 : 4) + (seg.continuesRight ? 0 : 4)}px)`,
@@ -280,6 +282,7 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
             onStartResize(seg.task, 'start', e.clientX, e.clientY, e.currentTarget.parentElement);
           }}
           onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
           className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
           title="拖动调整开始日期"
         >
@@ -287,9 +290,26 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
         </div>
       )}
 
-      <span className={`truncate ${seg.task.done ? 'line-through' : ''}`}>
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleDone();
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className={`relative z-30 flex h-2.5 w-2.5 shrink-0 items-center justify-center rounded-[2px] border border-current/45 transition ${
+          seg.task.done ? 'bg-current/20' : 'opacity-70 group-hover:opacity-100'
+        }`}
+      >
+        {seg.task.done && <Check className="h-2 w-2 stroke-[3]" />}
+      </button>
+      <span className={`min-w-0 flex-1 truncate ${seg.task.done ? 'line-through' : ''}`}>
         {seg.task.title}
       </span>
+      {((seg.task.repeat_after ?? 0) > 0 || seg.task.repeat_mode === 1) && (
+        <Repeat className="h-2.5 w-2.5 shrink-0 opacity-65" />
+      )}
 
       {!seg.continuesRight && (
         <div
@@ -299,6 +319,7 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
             onStartResize(seg.task, 'end', e.clientX, e.clientY, e.currentTarget.parentElement);
           }}
           onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
           className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
           title="拖动调整结束日期"
         >
@@ -313,10 +334,9 @@ interface DroppableDayCellProps {
   cell: CalendarDayCell;
   isSelected: boolean;
   showChineseCalendar: boolean;
-  createTriggerMode: 'click_selected' | 'double_click';
   dayForecast?: DayWeatherForecast;
-  spanningTracks: number;
-  singleTasks: VikunjaTask[];
+  visibleSpanTracks: number;
+  visibleTasks: VikunjaTask[];
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
@@ -330,7 +350,8 @@ interface DroppableDayCellProps {
   isLastRow: boolean;
   resizingTaskId: number | null;
   onSelect: () => void;
-  onDoubleClickCreate: (el: HTMLElement) => void;
+  onCreateAtDate: (el: HTMLElement) => void;
+  onOpenDayTasks: () => void;
   onEditTask: (task: VikunjaTask, el: HTMLElement) => void;
   onToggleDone: (task: VikunjaTask) => void;
   onStartResize: (
@@ -341,17 +362,15 @@ interface DroppableDayCellProps {
     clientY: number,
     barEl: HTMLElement | null,
   ) => void;
-  onOpenOverflow: (dateKey: string) => void;
 }
 
 const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
   cell,
   isSelected,
   showChineseCalendar,
-  createTriggerMode,
   dayForecast,
-  spanningTracks,
-  singleTasks,
+  visibleSpanTracks,
+  visibleTasks,
   projects,
   projectColors,
   theme,
@@ -365,11 +384,11 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
   isLastRow,
   resizingTaskId,
   onSelect,
-  onDoubleClickCreate,
+  onCreateAtDate,
+  onOpenDayTasks,
   onEditTask,
   onToggleDone,
   onStartResize,
-  onOpenOverflow,
 }) => {
   const { setNodeRef, isOver } = useDroppable({
     id: `day-${cell.dateKey}`,
@@ -382,9 +401,6 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
     [cell.date, showChineseCalendar, holidayVersion],
   );
 
-  const maxVisibleSingle = Math.max(1, 3 - spanningTracks);
-  const visibleTasks = singleTasks.slice(0, maxVisibleSingle);
-  const overflowCount = Math.max(0, singleTasks.length - visibleTasks.length);
   const lunarFontSize = Math.max(8.5, dateFontSize - 1);
   const badgeSize = Math.max(11, dateFontSize + 1);
   const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
@@ -393,14 +409,8 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
     <div
       ref={setNodeRef}
       data-date-key={cell.dateKey}
-      onClick={(e) => {
-        if (isSelected && createTriggerMode !== 'double_click') {
-          onDoubleClickCreate(e.currentTarget);
-        } else {
-          onSelect();
-        }
-      }}
-      onDoubleClick={(e) => onDoubleClickCreate(e.currentTarget)}
+      onClick={() => onSelect()}
+      onDoubleClick={() => onOpenDayTasks()}
       style={{
         borderRight: isLastCol ? 'none' : `1px solid ${borderColor}`,
         borderBottom: isLastRow ? 'none' : `1px solid ${borderColor}`,
@@ -505,8 +515,9 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
             onClick={(e) => {
               e.stopPropagation();
               const cellEl = e.currentTarget.closest('.group\\/cell') as HTMLElement | null;
-              onDoubleClickCreate(cellEl || e.currentTarget);
+              onCreateAtDate(cellEl || e.currentTarget);
             }}
+            onDoubleClick={(e) => e.stopPropagation()}
             className="hidden h-4 w-4 shrink-0 items-center justify-center rounded bg-slate-900/80 text-white shadow-sm transition hover:bg-slate-800/95 group-hover/cell:inline-flex"
             title={`在 ${cell.dateKey} 新建事件`}
           >
@@ -517,9 +528,9 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
 
       {/* 单日任务条列表 */}
       <div
-        className="mt-0.5 flex flex-1 flex-col gap-[2px] overflow-hidden"
+        className="mt-0.5 flex min-h-0 flex-1 flex-col gap-[2px] overflow-hidden"
         style={{
-          paddingTop: spanningTracks > 0 ? `${spanningTracks * trackPitch}px` : undefined,
+          paddingTop: visibleSpanTracks > 0 ? `${visibleSpanTracks * trackPitch}px` : undefined,
         }}
       >
         {visibleTasks.map((task) => (
@@ -538,18 +549,6 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
             onStartResize={onStartResize}
           />
         ))}
-        {overflowCount > 0 && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenOverflow(cell.dateKey);
-            }}
-            className="w-fit rounded px-1 text-[10px] opacity-85 hover:bg-white/15 hover:opacity-100"
-          >
-            +{overflowCount} 更多
-          </button>
-        )}
       </div>
     </div>
   );
@@ -562,9 +561,10 @@ export const MonthView: React.FC<MonthViewProps> = ({
   projects,
   projectColors,
   theme,
+  taskBarHeight,
+  taskBarHeightAuto = true,
   showChineseCalendar,
   showWeather,
-  createTriggerMode = 'click_selected',
   onSelectDate,
   onCreateAtDate,
   onEditTask,
@@ -572,12 +572,10 @@ export const MonthView: React.FC<MonthViewProps> = ({
   onResizeTaskSpan,
 }) => {
   const gridRef = useRef<HTMLDivElement | null>(null);
-  const [overflowDateKey, setOverflowDateKey] = useState<string | null>(null);
-  const [lastOverflowDateKey, setLastOverflowDateKey] = useState<string | null>(null);
-  const overflowPresence = usePopoverPresence(Boolean(overflowDateKey));
-  const activeOverflowKey = overflowDateKey || lastOverflowDateKey;
+  const [dayTasksDateKey, setDayTasksDateKey] = useState<string | null>(null);
   const [resizeSession, setResizeSession] = useState<FluidResizeSession | null>(null);
   const [resizeVisual, setResizeVisual] = useState<FluidResizeVisual | null>(null);
+  const [gridInnerHeight, setGridInnerHeight] = useState(0);
 
   const sessionRef = useRef<FluidResizeSession | null>(null);
   const targetFloatRef = useRef<number>(0);
@@ -602,37 +600,36 @@ export const MonthView: React.FC<MonthViewProps> = ({
   const dateFontSize = theme.dateFontSize || 12;
   const taskFontSize = theme.taskFontSize || 11;
   const headerHeight = dateFontSize + 7;
-  const barHeight = taskFontSize + 6;
-  const trackPitch = barHeight + 2;
+  const autoBarHeight = taskFontSize + 6;
+  const gap = 2;
   const spanTopBase = 4 + headerHeight + 2;
+  const rowHeight = gridInnerHeight > 0 ? gridInnerHeight / numWeeks : 0;
+  const availableListHeight = rowHeight > 0 ? Math.max(0, rowHeight - headerHeight - 12) : -1;
+  const { barHeight, trackPitch, maxTracks } = computeTaskBarLayout({
+    availableHeight: availableListHeight,
+    baseHeight: taskBarHeight ?? autoBarHeight,
+    minHeight: 12,
+    maxHeight: 36,
+    gap,
+    adaptive: Boolean(taskBarHeightAuto),
+    fallbackMaxTracks: 4,
+  });
 
-  useEffect(() => {
-    if (overflowDateKey) {
-      setLastOverflowDateKey(overflowDateKey);
-    }
-  }, [overflowDateKey]);
-
-  useEffect(() => {
-    if (!overflowDateKey) return;
-    const close = () => setOverflowDateKey(null);
-    const handleDocMouseDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-overflow-popover]')) {
-        return;
+  useLayoutEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.clientHeight);
+      if (next > 0) {
+        setGridInnerHeight((prev) => (prev === next ? prev : next));
       }
-      close();
     };
-    document.addEventListener('mousedown', handleDocMouseDown);
-    window.addEventListener('blur', close);
-    const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (!focused) close();
-    });
-    return () => {
-      document.removeEventListener('mousedown', handleDocMouseDown);
-      window.removeEventListener('blur', close);
-      unlistenFocus.then((fn) => fn());
-    };
-  }, [overflowDateKey]);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const pointerToGridPos = (clientX: number, clientY: number) => {
     const gridEl = gridRef.current;
@@ -877,9 +874,29 @@ export const MonthView: React.FC<MonthViewProps> = ({
   }, [resizeSession, resizeVisual, gridStartDay]);
 
   const borderColor = 'var(--widget-grid-border)';
-  const overflowTasks = activeOverflowKey
-    ? layout.singleTasksByDay.get(activeOverflowKey) || []
-    : [];
+
+  const weekVisibility = useMemo(() => {
+    return layout.weeks.map((week, weekIdx) => {
+      const spanSegs = layout.spanningByWeek.get(weekIdx) || [];
+      const daySingleList = week.map((cell) => layout.singleTasksByDay.get(cell.dateKey) || []);
+      const visibleSpanSegs = spanSegs.filter((seg) => seg.trackIndex < maxTracks);
+
+      const days = week.map((_, c) => {
+        let maxTrack = -1;
+        for (const seg of visibleSpanSegs) {
+          if (c >= seg.startCol && c < seg.startCol + seg.spanCols) {
+            if (seg.trackIndex > maxTrack) maxTrack = seg.trackIndex;
+          }
+        }
+        const visibleSpanTracks = maxTrack + 1;
+        const singleLimit = Math.max(0, maxTracks - visibleSpanTracks);
+        const visibleTasks = daySingleList[c].slice(0, singleLimit);
+        return { visibleSpanTracks, visibleTasks };
+      });
+
+      return { visibleSpanSegs, days };
+    });
+  }, [layout, maxTracks]);
 
   const handleSafeEdit = (task: VikunjaTask, el: HTMLElement) => {
     if (Date.now() < justResizedUntilRef.current) return;
@@ -908,43 +925,45 @@ export const MonthView: React.FC<MonthViewProps> = ({
         }}
       >
         {layout.weeks.map((week, weekIdx) => {
-          const spanSegs = layout.spanningByWeek.get(weekIdx) || [];
+          const { visibleSpanSegs, days } = weekVisibility[weekIdx];
           return (
             <div key={week[0].dateKey} className="relative grid min-h-0 grid-cols-7">
-              {week.map((cell, colIdx) => (
-                <DroppableDayCell
-                  key={cell.dateKey}
-                  cell={cell}
-                  isSelected={cell.dateKey === selectedDateKey}
-                  showChineseCalendar={showChineseCalendar}
-                  createTriggerMode={createTriggerMode}
-                  dayForecast={showWeather ? weather?.forecasts?.[cell.dateKey] : undefined}
-                  spanningTracks={layout.spanningTrackCountByDay.get(cell.dateKey) || 0}
-                  singleTasks={layout.singleTasksByDay.get(cell.dateKey) || []}
-                  projects={projects}
-                  projectColors={projectColors}
-                  theme={theme}
-                  dateFontSize={dateFontSize}
-                  taskFontSize={taskFontSize}
-                  barHeight={barHeight}
-                  trackPitch={trackPitch}
-                  headerHeight={headerHeight}
-                  borderColor={borderColor}
-                  isLastCol={colIdx === 6}
-                  isLastRow={weekIdx === layout.weeks.length - 1}
-                  resizingTaskId={resizeSession?.task.id ?? null}
-                  onSelect={() => onSelectDate(cell.dateKey)}
-                  onDoubleClickCreate={(el) => onCreateAtDate(cell.dateKey, el)}
-                  onEditTask={handleSafeEdit}
-                  onToggleDone={onToggleDone}
-                  onStartResize={startRangeResize}
-                  onOpenOverflow={(dk) => setOverflowDateKey(dk)}
-                />
-              ))}
+              {week.map((cell, colIdx) => {
+                const dayVis = days[colIdx];
+                return (
+                  <DroppableDayCell
+                    key={cell.dateKey}
+                    cell={cell}
+                    isSelected={cell.dateKey === selectedDateKey}
+                    showChineseCalendar={showChineseCalendar}
+                    dayForecast={showWeather ? weather?.forecasts?.[cell.dateKey] : undefined}
+                    visibleSpanTracks={dayVis.visibleSpanTracks}
+                    visibleTasks={dayVis.visibleTasks}
+                    projects={projects}
+                    projectColors={projectColors}
+                    theme={theme}
+                    dateFontSize={dateFontSize}
+                    taskFontSize={taskFontSize}
+                    barHeight={barHeight}
+                    trackPitch={trackPitch}
+                    headerHeight={headerHeight}
+                    borderColor={borderColor}
+                    isLastCol={colIdx === 6}
+                    isLastRow={weekIdx === layout.weeks.length - 1}
+                    resizingTaskId={resizeSession?.task.id ?? null}
+                    onSelect={() => onSelectDate(cell.dateKey)}
+                    onCreateAtDate={(el) => onCreateAtDate(cell.dateKey, el)}
+                    onOpenDayTasks={() => setDayTasksDateKey(cell.dateKey)}
+                    onEditTask={handleSafeEdit}
+                    onToggleDone={onToggleDone}
+                    onStartResize={startRangeResize}
+                  />
+                );
+              })}
 
               {/* 本周跨天连续横条层 */}
               <div className="pointer-events-none absolute inset-0">
-                {spanSegs.map((seg) => (
+                {visibleSpanSegs.map((seg) => (
                   <DraggableSpanBar
                     key={`${seg.task.id}-${seg.weekIndex}`}
                     seg={seg}
@@ -954,6 +973,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                     topPx={spanTopBase + seg.trackIndex * trackPitch}
                     hiddenForResize={resizeSession?.task.id === seg.task.id}
                     onClick={(el) => handleSafeEdit(seg.task, el)}
+                    onToggleDone={() => onToggleDone(seg.task)}
                     onStartResize={(task, edge, cx, cy, barEl) =>
                       startRangeResize(task, edge, undefined, cx, cy, barEl)
                     }
@@ -1033,66 +1053,18 @@ export const MonthView: React.FC<MonthViewProps> = ({
         </div>
       )}
 
-      {/* 单日超出任务展开浮层 */}
-      {overflowPresence.mounted && activeOverflowKey && (
-        <div
-          data-overflow-popover="true"
-          onMouseDown={(e) => e.stopPropagation()}
-          className={`widget-glass-popover absolute left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-24px)] w-64 max-w-[calc(100vw-24px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl p-3 text-xs ${POPOVER_TRANSITION_CLASS} ${getPopoverVisibilityClass(overflowPresence.visible)}`}
-        >
-          <div className="mb-2 flex shrink-0 items-center justify-between border-b border-white/10 pb-1.5">
-            <span className="font-medium">{activeOverflowKey} 全部事项</span>
-            <button
-              type="button"
-              onClick={() => setOverflowDateKey(null)}
-              className="rounded p-0.5 hover:bg-white/10"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="widget-scroll-hairline min-h-0 max-h-56 flex-1 space-y-1 overflow-y-auto">
-            {overflowTasks.map((task) => {
-              const { bg, textColor, textShadow } = resolveTaskBarStyle(
-                resolveTaskColor(task, projects, defaultTaskColor, projectColors),
-                theme.taskBarOpacity,
-                theme.taskTextOpacity,
-                theme.taskTextColor,
-                theme.tintColor,
-                task.done,
-              );
-              const optical = getTaskFontOpticalStyle(taskFontSize);
-              return (
-                <div
-                  key={task.id}
-                  onClick={(e) => {
-                    onEditTask(task, e.currentTarget);
-                    setOverflowDateKey(null);
-                  }}
-                  style={{
-                    backgroundColor: bg,
-                    color: textColor,
-                    textShadow,
-                    fontSize: `${taskFontSize}px`,
-                    ...optical,
-                  }}
-                  className="widget-task-text flex cursor-pointer items-center gap-1.5 rounded px-2 py-1"
-                >
-                  <input
-                    type="checkbox"
-                    checked={task.done}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => onToggleDone(task)}
-                    className="h-3 w-3 accent-slate-800"
-                  />
-                  <span className={`truncate ${task.done ? 'line-through' : ''}`}>
-                    {task.title}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {/* 双击日期格弹出的当天全部事项浮层 */}
+      <DayTasksPopover
+        dateKey={dayTasksDateKey}
+        tasks={tasks}
+        projects={projects}
+        projectColors={projectColors}
+        theme={theme}
+        onClose={() => setDayTasksDateKey(null)}
+        onEditTask={handleSafeEdit}
+        onToggleDone={onToggleDone}
+        onCreateAtDate={onCreateAtDate}
+      />
     </div>
   );
 };

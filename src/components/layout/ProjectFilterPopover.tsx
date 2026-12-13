@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Check, FolderKanban, RotateCcw, X } from 'lucide-react';
 import { VikunjaProject, normalizeHexColor } from '../../types/vikunja';
@@ -26,9 +26,11 @@ interface ProjectFilterPopoverProps {
   widget: WidgetInstanceConfig;
   weatherGlobalEnabled?: boolean;
   quickAddOpenDetails?: boolean;
+  taskFontSize?: number;
   onUpdateProjectColors?: (next: Record<string, string>) => void;
   onToggleQuickAddOpenDetails?: (enabled: boolean) => void;
   onEnsureWeatherFetch?: () => void;
+  onPreviewWidget?: (next: WidgetInstanceConfig) => void;
   onUpdateWidget: (next: WidgetInstanceConfig) => void;
   onClose: () => void;
 }
@@ -73,19 +75,84 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
   widget,
   weatherGlobalEnabled = true,
   quickAddOpenDetails = false,
+  taskFontSize = 11,
   onUpdateProjectColors,
   onToggleQuickAddOpenDetails,
   onEnsureWeatherFetch,
+  onPreviewWidget,
   onUpdateWidget,
   onClose,
 }) => {
   const tree = useMemo(() => buildProjectTree(projects), [projects]);
   const [editingColorProjectId, setEditingColorProjectId] = useState<number | null>(null);
+  const externalBarHeight = widget.taskBarHeight ?? null;
+  const [localBarHeight, setLocalBarHeight] = useState<number | null>(externalBarHeight);
+  const pointerDownRef = useRef(false);
+  const latestHeightRef = useRef<number | null>(externalBarHeight);
+  const rafRef = useRef<number | null>(null);
+  const widgetRef = useRef(widget);
+  const onUpdateRef = useRef(onUpdateWidget);
+  const onPreviewRef = useRef(onPreviewWidget);
+  widgetRef.current = widget;
+  onUpdateRef.current = onUpdateWidget;
+  onPreviewRef.current = onPreviewWidget;
+
+  useEffect(() => {
+    if (!pointerDownRef.current) {
+      setLocalBarHeight(externalBarHeight);
+      latestHeightRef.current = externalBarHeight;
+    }
+  }, [externalBarHeight, widget.id]);
+
+  useEffect(() => {
+    const finishDrag = () => {
+      if (!pointerDownRef.current) return;
+      pointerDownRef.current = false;
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      const h = latestHeightRef.current;
+      if (h !== null) {
+        onUpdateRef.current({ ...widgetRef.current, taskBarHeight: h });
+      }
+    };
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('blur', finishDrag);
+    return () => {
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+      window.removeEventListener('blur', finishDrag);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
+
+  const [minH, maxH, autoHeight] = useMemo(() => {
+    const baseFont = taskFontSize || 11;
+    if (widget.viewMode === 'week') {
+      return [14, 60, 33];
+    }
+    if (widget.viewMode === 'today') {
+      return [22, 64, Math.max(36, baseFont + 31)];
+    }
+    return [12, 36, baseFont + 6];
+  }, [widget.viewMode, taskFontSize]);
+
+  const clampedSliderVal = Math.max(
+    minH,
+    Math.min(maxH, Math.round(localBarHeight ?? autoHeight)),
+  );
+
   const customColorCount = Object.values(projectColors).filter((v) =>
     Boolean(normalizeHexColor(v)),
   ).length;
   const isAll = widget.selectedProjectIds === 'ALL';
   const widgetWeatherChecked = weatherGlobalEnabled && (widget.showWeather ?? true);
+  const isAutoBarHeight = widget.viewMode !== 'today' && (widget.taskBarHeightAuto ?? true);
 
   useEffect(() => {
     if (!standaloneWindow) return;
@@ -395,6 +462,114 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
               />
             </label>
           )}
+        </div>
+
+        <div className="mt-2 border-t border-white/10 pt-2 px-1">
+          <div className="mb-1 flex items-center justify-between text-[11px]">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-300">待办条高度</span>
+              {widget.viewMode !== 'today' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateWidget({ ...widget, taskBarHeightAuto: !isAutoBarHeight })
+                  }
+                  className={`rounded border px-1.5 py-0.5 text-[10px] leading-none transition ${
+                    isAutoBarHeight
+                      ? 'accent-soft-active font-medium'
+                      : 'border-white/10 bg-white/5 text-slate-400 hover:bg-white/15 hover:text-slate-200'
+                  }`}
+                  title="随窗口高度自动拉伸填满，空间足够容纳更多条时自动变窄增加条数"
+                >
+                  自适应
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-slate-300">
+                {isAutoBarHeight
+                  ? `最小 ${localBarHeight ?? autoHeight}px`
+                  : localBarHeight !== null
+                    ? `${localBarHeight}px`
+                    : `默认 (${autoHeight}px)`}
+              </span>
+              {localBarHeight !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    pointerDownRef.current = false;
+                    if (rafRef.current !== null) {
+                      window.cancelAnimationFrame(rafRef.current);
+                      rafRef.current = null;
+                    }
+                    latestHeightRef.current = null;
+                    setLocalBarHeight(null);
+                    onUpdateWidget({ ...widget, taskBarHeight: null });
+                  }}
+                  className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/20 hover:text-white"
+                  title="恢复按字号自动调整高度"
+                >
+                  重置
+                </button>
+              )}
+            </div>
+          </div>
+          <input
+            type="range"
+            min={minH}
+            max={maxH}
+            step={1}
+            value={clampedSliderVal}
+            onPointerDown={() => {
+              pointerDownRef.current = true;
+            }}
+            onChange={(e) => {
+              const val = Math.max(minH, Math.min(maxH, Number(e.target.value)));
+              latestHeightRef.current = val;
+              setLocalBarHeight(val);
+              if (rafRef.current === null) {
+                rafRef.current = window.requestAnimationFrame(() => {
+                  rafRef.current = null;
+                  const h = latestHeightRef.current;
+                  if (h !== null) {
+                    const next = { ...widgetRef.current, taskBarHeight: h };
+                    (onPreviewRef.current || onUpdateRef.current)(next);
+                  }
+                });
+              }
+            }}
+            onPointerUp={() => {
+              if (!pointerDownRef.current) return;
+              pointerDownRef.current = false;
+              if (rafRef.current !== null) {
+                window.cancelAnimationFrame(rafRef.current);
+                rafRef.current = null;
+              }
+              const h = latestHeightRef.current;
+              if (h !== null) {
+                onUpdateRef.current({ ...widgetRef.current, taskBarHeight: h });
+              }
+            }}
+            onPointerCancel={() => {
+              if (!pointerDownRef.current) return;
+              pointerDownRef.current = false;
+              if (rafRef.current !== null) {
+                window.cancelAnimationFrame(rafRef.current);
+                rafRef.current = null;
+              }
+              const h = latestHeightRef.current;
+              if (h !== null) {
+                onUpdateRef.current({ ...widgetRef.current, taskBarHeight: h });
+              }
+            }}
+            onKeyUp={() => {
+              const h = latestHeightRef.current;
+              if (h !== null) {
+                onUpdateRef.current({ ...widgetRef.current, taskBarHeight: h });
+              }
+            }}
+            className="w-full cursor-pointer"
+          />
         </div>
       </div>
     </div>

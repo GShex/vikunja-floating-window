@@ -12,14 +12,13 @@ import {
 } from 'lucide-react';
 import {
   ACCENT_SWATCHES,
-  BackdropEffect,
   CustomThemePreset,
   DEFAULT_THEME,
   THEME_PRESETS,
   WidgetInstanceConfig,
   WidgetThemeConfig,
+  formatThemePresetSummary,
   getWidgetDisplayLabel,
-  normalizeBackdrop,
 } from '../../types/widget';
 import { normalizeHexColor } from '../../types/vikunja';
 import { FontFamilySelector } from './FontFamilySelector';
@@ -36,17 +35,6 @@ interface AppearanceModalProps {
   onPreviewWidget?: (widget: WidgetInstanceConfig) => void;
   onUpdateWidget?: (widget: WidgetInstanceConfig) => void;
 }
-
-const BACKDROP_OPTIONS: { value: BackdropEffect; label: string }[] = [
-  {
-    value: 'transparent',
-    label: '透明 / 半透明',
-  },
-  {
-    value: 'acrylic',
-    label: '亚克力',
-  },
-];
 
 const BADGE_SWATCHES = ['#F8FAFC', '#FCD34D', '#86EFAC', '#93C5FD', '#FDA4AF', '#E9D5FF'];
 
@@ -91,16 +79,14 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
     isCustomForWidget && activeWidget?.customTheme
       ? { ...DEFAULT_THEME, ...globalTheme, ...activeWidget.customTheme }
       : { ...DEFAULT_THEME, ...globalTheme };
-  const externalBackdrop = normalizeBackdrop(externalRaw.backdrop);
   const externalTheme: WidgetThemeConfig = {
     ...DEFAULT_THEME,
     ...externalRaw,
-    backdrop: externalBackdrop,
-    blurIntensity:
-      externalRaw.blurIntensity ?? (externalBackdrop === 'acrylic' ? 65 : 0),
+    blurIntensity: externalRaw.blurIntensity ?? DEFAULT_THEME.blurIntensity,
   };
 
   const [localTheme, setLocalTheme] = useState<WidgetThemeConfig>(externalTheme);
+  const pointerDownRef = useRef(false);
   const isDraggingRef = useRef(false);
   const rafRef = useRef<number | null>(null);
   const latestDraftRef = useRef<WidgetThemeConfig>(externalTheme);
@@ -108,12 +94,11 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   const [newPresetName, setNewPresetName] = useState('');
 
   useEffect(() => {
-    if (!isDraggingRef.current) {
+    if (!isDraggingRef.current && !pointerDownRef.current) {
       setLocalTheme(externalTheme);
       latestDraftRef.current = externalTheme;
     }
   }, [
-    externalTheme.backdrop,
     externalTheme.tintColor,
     externalTheme.tintOpacity,
     externalTheme.textColor,
@@ -153,7 +138,38 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
     }
   };
 
+  const dispatchPersistRef = useRef(dispatchPersist);
+  dispatchPersistRef.current = dispatchPersist;
+
+  useEffect(() => {
+    const onGlobalRelease = () => {
+      if (!pointerDownRef.current) return;
+      pointerDownRef.current = false;
+      if (commitTimerRef.current) {
+        window.clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (isDraggingRef.current) {
+        isDraggingRef.current = false;
+        dispatchPersistRef.current(latestDraftRef.current);
+      }
+    };
+    window.addEventListener('pointerup', onGlobalRelease);
+    window.addEventListener('pointercancel', onGlobalRelease);
+    window.addEventListener('blur', onGlobalRelease);
+    return () => {
+      window.removeEventListener('pointerup', onGlobalRelease);
+      window.removeEventListener('pointercancel', onGlobalRelease);
+      window.removeEventListener('blur', onGlobalRelease);
+    };
+  }, []);
+
   const switchScope = (nextScope: string) => {
+    pointerDownRef.current = false;
     if (commitTimerRef.current) {
       window.clearTimeout(commitTimerRef.current);
       commitTimerRef.current = null;
@@ -176,6 +192,15 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
     dispatchPersist(next);
   };
 
+  const handleSliderPointerDown = () => {
+    pointerDownRef.current = true;
+    isDraggingRef.current = true;
+    if (commitTimerRef.current) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+  };
+
   const handleSliderInput = (patch: Partial<WidgetThemeConfig>) => {
     isDraggingRef.current = true;
     const next = { ...latestDraftRef.current, ...patch };
@@ -189,32 +214,28 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
       });
     }
 
-    if (commitTimerRef.current) window.clearTimeout(commitTimerRef.current);
-    commitTimerRef.current = window.setTimeout(() => {
-      isDraggingRef.current = false;
-      dispatchPersist(latestDraftRef.current);
-    }, 260);
+    if (commitTimerRef.current) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+    if (!pointerDownRef.current) {
+      commitTimerRef.current = window.setTimeout(() => {
+        commitTimerRef.current = null;
+        isDraggingRef.current = false;
+        dispatchPersistRef.current(latestDraftRef.current);
+      }, 260);
+    }
   };
 
   const handleSliderRelease = () => {
+    pointerDownRef.current = false;
     if (commitTimerRef.current) {
       window.clearTimeout(commitTimerRef.current);
       commitTimerRef.current = null;
     }
     if (isDraggingRef.current) {
       isDraggingRef.current = false;
-      dispatchPersist(latestDraftRef.current);
-    }
-  };
-
-  const handleSelectBackdrop = (nextBackdrop: BackdropEffect) => {
-    if (nextBackdrop === 'acrylic') {
-      commitImmediate({
-        backdrop: nextBackdrop,
-        blurIntensity: localTheme.blurIntensity >= 10 ? localTheme.blurIntensity : 65,
-      });
-    } else {
-      commitImmediate({ backdrop: nextBackdrop });
+      dispatchPersistRef.current(latestDraftRef.current);
     }
   };
 
@@ -236,7 +257,6 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   };
 
   const isSameTheme = (a: WidgetThemeConfig, b: WidgetThemeConfig) =>
-    a.backdrop === b.backdrop &&
     a.tintColor.toLowerCase() === b.tintColor.toLowerCase() &&
     a.tintOpacity === b.tintOpacity &&
     a.blurIntensity === b.blurIntensity &&
@@ -289,8 +309,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                       </span>
                     </div>
                     <div className="truncate text-[10px] text-slate-400">
-                      {cp.theme.backdrop === 'acrylic' ? '亚克力' : '透明'} · 不透明{' '}
-                      {cp.theme.tintOpacity}% · 模糊 {cp.theme.blurIntensity}%
+                      {formatThemePresetSummary(cp.theme)}
                     </div>
                   </div>
                 </div>
@@ -338,7 +357,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                   <div className="min-w-0">
                     <div className="truncate text-[11px] font-medium">{preset.name}</div>
                     <div className="truncate text-[10px] text-slate-400">
-                      {preset.description}
+                      {formatThemePresetSummary(preset.theme)}
                     </div>
                   </div>
                 </div>
@@ -408,34 +427,13 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
         </div>
       </div>
 
-      {/* 3. 窗口材质与背景 */}
+      {/* 3. 窗口背景 */}
       <div className="space-y-3 rounded-lg border border-white/10 bg-white/5 p-3">
-        <div className="text-[11px] font-medium text-slate-200">窗口材质与背景</div>
-        <div className="grid grid-cols-2 gap-2">
-          {BACKDROP_OPTIONS.map((opt) => {
-            const active = localTheme.backdrop === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => handleSelectBackdrop(opt.value)}
-                className={`rounded-lg border px-2.5 py-2 text-center text-[11px] font-medium transition ${
-                  active
-                    ? 'accent-soft-active'
-                    : 'border-white/10 bg-white/5 hover:bg-white/10'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
+        <div className="text-[11px] font-medium text-slate-200">窗口背景</div>
 
         <div className="grid grid-cols-2 gap-2.5">
           <label className="flex items-center justify-between rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5">
-            <span className="text-[11px] text-slate-300">
-              {localTheme.backdrop === 'acrylic' ? '亚克力底色' : '背景底色'}
-            </span>
+            <span className="text-[11px] text-slate-300">背景底色</span>
             <div className="flex items-center gap-2">
               <span className="font-mono text-[10px] text-slate-300">
                 {localTheme.tintColor.toUpperCase()}
@@ -475,8 +473,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             min={0}
             max={100}
             value={localTheme.tintOpacity}
+            onPointerDown={handleSliderPointerDown}
             onChange={(e) => handleSliderInput({ tintOpacity: Number(e.target.value) })}
             onPointerUp={handleSliderRelease}
+            onPointerCancel={handleSliderRelease}
             onKeyUp={handleSliderRelease}
             className="w-full cursor-pointer"
           />
@@ -489,15 +489,13 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
           </div>
           <input
             type="range"
-            min={localTheme.backdrop === 'acrylic' ? 5 : 0}
+            min={0}
             max={100}
-            value={
-              localTheme.backdrop === 'acrylic'
-                ? Math.max(5, localTheme.blurIntensity)
-                : localTheme.blurIntensity
-            }
+            value={localTheme.blurIntensity}
+            onPointerDown={handleSliderPointerDown}
             onChange={(e) => handleSliderInput({ blurIntensity: Number(e.target.value) })}
             onPointerUp={handleSliderRelease}
+            onPointerCancel={handleSliderRelease}
             onKeyUp={handleSliderRelease}
             className="w-full cursor-pointer"
           />
@@ -513,8 +511,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             min={0}
             max={100}
             value={localTheme.gridLineOpacity}
+            onPointerDown={handleSliderPointerDown}
             onChange={(e) => handleSliderInput({ gridLineOpacity: Number(e.target.value) })}
             onPointerUp={handleSliderRelease}
+            onPointerCancel={handleSliderRelease}
             onKeyUp={handleSliderRelease}
             className="w-full cursor-pointer"
           />
@@ -597,8 +597,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             min={0}
             max={100}
             value={localTheme.taskBarOpacity}
+            onPointerDown={handleSliderPointerDown}
             onChange={(e) => handleSliderInput({ taskBarOpacity: Number(e.target.value) })}
             onPointerUp={handleSliderRelease}
+            onPointerCancel={handleSliderRelease}
             onKeyUp={handleSliderRelease}
             className="w-full cursor-pointer"
           />
@@ -616,8 +618,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             min={20}
             max={100}
             value={localTheme.taskTextOpacity ?? 100}
+            onPointerDown={handleSliderPointerDown}
             onChange={(e) => handleSliderInput({ taskTextOpacity: Number(e.target.value) })}
             onPointerUp={handleSliderRelease}
+            onPointerCancel={handleSliderRelease}
             onKeyUp={handleSliderRelease}
             className="w-full cursor-pointer"
           />
@@ -700,8 +704,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             max={130}
             step={1}
             value={localTheme.fontScale}
+            onPointerDown={handleSliderPointerDown}
             onChange={(e) => handleSliderInput({ fontScale: Number(e.target.value) })}
             onPointerUp={handleSliderRelease}
+            onPointerCancel={handleSliderRelease}
             onKeyUp={handleSliderRelease}
             className="w-full cursor-pointer"
           />
@@ -718,8 +724,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             max={18}
             step={1}
             value={localTheme.dateFontSize}
+            onPointerDown={handleSliderPointerDown}
             onChange={(e) => handleSliderInput({ dateFontSize: Number(e.target.value) })}
             onPointerUp={handleSliderRelease}
+            onPointerCancel={handleSliderRelease}
             onKeyUp={handleSliderRelease}
             className="w-full cursor-pointer"
           />
@@ -736,8 +744,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             max={16}
             step={1}
             value={localTheme.taskFontSize}
+            onPointerDown={handleSliderPointerDown}
             onChange={(e) => handleSliderInput({ taskFontSize: Number(e.target.value) })}
             onPointerUp={handleSliderRelease}
+            onPointerCancel={handleSliderRelease}
             onKeyUp={handleSliderRelease}
             className="w-full cursor-pointer"
           />

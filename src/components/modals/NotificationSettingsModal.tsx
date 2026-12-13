@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Bell, BellRing, Moon, Send, Volume2 } from 'lucide-react';
 import {
-  DEFAULT_NOTIFICATION_CONFIG,
   NotificationConfig,
   ReminderDeliveryMode,
   ReminderPopupPosition,
@@ -11,19 +10,8 @@ import { TimePickerField } from '../editor/DateTimePickerPopover';
 
 interface NotificationSettingsModalProps {
   notificationConfig: NotificationConfig;
-  defaultReminderOffsets: number[];
   onUpdateNotificationConfig: (next: NotificationConfig) => void;
-  onUpdateDefaultReminders: (offsets: number[]) => void;
 }
-
-const DEFAULT_REMINDER_OPTIONS = [
-  { label: '准时', period: 0 },
-  { label: '提前5分', period: -300 },
-  { label: '提前15分', period: -900 },
-  { label: '提前30分', period: -1800 },
-  { label: '提前1小时', period: -3600 },
-  { label: '提前1天', period: -86400 },
-];
 
 const DELIVERY_MODE_OPTIONS: { id: ReminderDeliveryMode; label: string }[] = [
   { id: 'floating_popup', label: '桌面弹窗' },
@@ -39,6 +27,7 @@ const POPUP_POSITION_OPTIONS: { id: ReminderPopupPosition; label: string }[] = [
 
 const AUTO_DISMISS_OPTIONS = [
   { value: 0, label: '不自动关闭' },
+  { value: 5, label: '5秒' },
   { value: 10, label: '10秒' },
   { value: 20, label: '20秒' },
   { value: 30, label: '30秒' },
@@ -55,9 +44,7 @@ const SNOOZE_OPTIONS = [
 
 export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps> = ({
   notificationConfig,
-  defaultReminderOffsets,
   onUpdateNotificationConfig,
-  onUpdateDefaultReminders,
 }) => {
   const [testing, setTesting] = useState(false);
   const [testNotice, setTestNotice] = useState<string | null>(null);
@@ -88,18 +75,9 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
     <div className="space-y-4 text-xs text-slate-100 select-none">
       {/* 1. 通知总开关与测试 */}
       <div className="space-y-3 rounded-lg border border-white/10 bg-white/5 p-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
-            <BellRing className="h-3.5 w-3.5 accent-text" />
-            通知总开关
-          </div>
-          <button
-            type="button"
-            onClick={() => onUpdateNotificationConfig(DEFAULT_NOTIFICATION_CONFIG)}
-            className="text-[10px] text-slate-400 hover:text-white"
-          >
-            恢复默认
-          </button>
+        <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
+          <BellRing className="h-3.5 w-3.5 accent-text" />
+          通知总开关
         </div>
 
         <label className="flex cursor-pointer items-center justify-between rounded-md border border-white/10 bg-white/5 px-3 py-2.5">
@@ -182,14 +160,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
             </div>
 
             <div className="space-y-1.5 border-t border-white/10 pt-2.5">
-              <div className="flex items-center justify-between text-[11px] text-slate-300">
-                <span>自动关闭</span>
-                <span className="text-[10.5px] text-slate-400">
-                  {notificationConfig.autoDismissSec === 0
-                    ? '常驻等待处理'
-                    : `${notificationConfig.autoDismissSec} 秒`}
-                </span>
-              </div>
+              <div className="text-[11px] text-slate-300">自动关闭</div>
               <div className="flex flex-wrap gap-1.5">
                 {AUTO_DISMISS_OPTIONS.map((opt) => {
                   const active = notificationConfig.autoDismissSec === opt.value;
@@ -233,14 +204,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
             </label>
 
             <div className="space-y-1.5 border-t border-white/10 pt-2.5">
-              <div className="flex items-center justify-between text-[11px] text-slate-300">
-                <span>默认稍后提醒</span>
-                <span className="text-[10.5px] text-slate-400">
-                  {notificationConfig.defaultSnoozeMinutes >= 60
-                    ? `${notificationConfig.defaultSnoozeMinutes / 60} 小时`
-                    : `${notificationConfig.defaultSnoozeMinutes} 分钟`}
-                </span>
-              </div>
+              <div className="text-[11px] text-slate-300">默认稍后提醒</div>
               <div className="flex flex-wrap gap-1.5">
                 {SNOOZE_OPTIONS.map((opt) => {
                   const active = notificationConfig.defaultSnoozeMinutes === opt.value;
@@ -274,34 +238,6 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
         <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
           <Bell className="h-3.5 w-3.5 accent-text" />
           触发规则与免打扰
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="text-[11px] text-slate-300">新建事项默认提醒</div>
-          <div className="flex flex-wrap gap-1.5">
-            {DEFAULT_REMINDER_OPTIONS.map((opt) => {
-              const active = defaultReminderOffsets.includes(opt.period);
-              return (
-                <button
-                  key={opt.period}
-                  type="button"
-                  onClick={() => {
-                    const next = active
-                      ? defaultReminderOffsets.filter((v) => v !== opt.period)
-                      : [...defaultReminderOffsets, opt.period];
-                    onUpdateDefaultReminders(next);
-                  }}
-                  className={`rounded-full px-2.5 py-1 text-[11px] transition ${
-                    active
-                      ? 'accent-solid-btn font-semibold'
-                      : 'bg-white/10 text-slate-300 hover:bg-white/20'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
         </div>
 
         <label className="flex cursor-pointer items-center justify-between rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5">

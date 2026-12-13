@@ -12,6 +12,7 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARA
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
@@ -35,13 +36,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetParent,
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
     SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GA_ROOT, GA_ROOTOWNER,
-    GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, SC_MAXIMIZE,
-    SC_MINIMIZE, SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING,
+    GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP,
+    HWND_TOPMOST,
+    SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING,
     WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM,
     WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
-    WMSZ_TOPRIGHT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_THICKFRAME,
+    WMSZ_TOPRIGHT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -101,6 +103,7 @@ pub struct EmbedState {
     pub docked_edge: Option<DockEdge>,
     pub dock_collapsed: bool,
     pub dock_animating: bool,
+    pub dock_popped_topmost: bool,
     pub expanded_rect: Option<(i32, i32, i32, i32)>,
     pub drag_anchor: Option<(i32, i32, i32, i32, i32, i32)>,
     /// 绑定组整体拖动时，同组其他窗口相对当前窗口的偏移与尺寸：(hwnd_key, off_x, off_y, width, height)
@@ -324,6 +327,18 @@ pub fn native_start_move_drag(window: &WebviewWindow) -> Result<(), String> {
                     & !(WS_MINIMIZEBOX.0 as isize);
                 if stripped != style {
                     SetWindowLongPtrW(hwnd, GWL_STYLE, stripped);
+                }
+                let should_raise = state_map()
+                    .lock()
+                    .ok()
+                    .and_then(|map| {
+                        map.get(&(hwnd.0 as isize))
+                            .map(|st| (st.pinned, st.dock_popped_topmost))
+                    })
+                    .map(|(pinned, popped)| !pinned && !popped)
+                    .unwrap_or(false);
+                if should_raise {
+                    raise_hwnd_normal_top(hwnd);
                 }
                 let _ = ReleaseCapture();
                 let _ = SendMessageW(
@@ -550,6 +565,118 @@ pub fn find_shelldll_defview() -> Option<HWND> {
 }
 
 #[cfg(target_os = "windows")]
+unsafe fn promote_hwnd_topmost(hwnd: HWND) {
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+    let is_topmost = (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & (WS_EX_TOPMOST.0 as isize)) != 0;
+    if !is_topmost {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn raise_hwnd_normal_top(hwnd: HWND) {
+    if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & (WS_EX_TOPMOST.0 as isize)) != 0 {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOP,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn restore_hwnd_normal_zorder(hwnd: HWND, pinned: bool) {
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_NOTOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+    if let Some(shelldll_hwnd) = find_shelldll_defview() {
+        if GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != shelldll_hwnd.0 as isize {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, shelldll_hwnd.0 as isize);
+        }
+    }
+    if pinned {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn release_all_dock_topmost(app: &AppHandle) {
+    let items: Vec<(isize, String, bool)> = state_map()
+        .lock()
+        .ok()
+        .map(|mut map| {
+            let mut list = Vec::new();
+            for (&k, st) in map.iter_mut() {
+                if st.dock_popped_topmost {
+                    st.dock_popped_topmost = false;
+                    list.push((k, st.widget_id.clone(), st.pinned));
+                }
+            }
+            list
+        })
+        .unwrap_or_default();
+
+    if items.is_empty() {
+        return;
+    }
+
+    if let Some(host_win) = items.iter().find_map(|(_, wid, _)| app.get_webview_window(wid)) {
+        let _ = host_win.run_on_main_thread(move || unsafe {
+            for (k, _, pinned) in items {
+                restore_hwnd_normal_zorder(HWND(k as *mut c_void), pinned);
+            }
+        });
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn release_all_dock_topmost(_app: &AppHandle) {}
+
+#[cfg(target_os = "windows")]
 unsafe fn move_group_siblings_atomic(
     base_x: i32,
     base_y: i32,
@@ -648,12 +775,21 @@ unsafe extern "system" fn desktop_subclass_proc(
                 }
             }
 
+            let mut restore_items: Vec<(isize, bool)> = Vec::new();
+            let mut raise_items: Vec<isize> = Vec::new();
             if let Ok(mut map) = state_map().lock() {
                 for &(sk, _, _, _, _) in &sibling_offsets {
                     if let Some(sst) = map.get_mut(&sk) {
                         sst.is_moving_sizing = true;
                         sst.dock_collapsed = false;
                         sst.dock_animating = false;
+                        if sst.dock_popped_topmost {
+                            sst.dock_popped_topmost = false;
+                            restore_items.push((sk, sst.pinned));
+                        }
+                        if !sst.pinned && !sst.dock_popped_topmost {
+                            raise_items.push(sk);
+                        }
                     }
                 }
                 if let Some(st) = map.get_mut(&key) {
@@ -662,6 +798,13 @@ unsafe extern "system" fn desktop_subclass_proc(
                     st.last_group_sync_xy = None;
                     st.dock_collapsed = false;
                     st.dock_animating = false;
+                    if st.dock_popped_topmost {
+                        st.dock_popped_topmost = false;
+                        restore_items.push((key, st.pinned));
+                    }
+                    if !st.pinned && !st.dock_popped_topmost {
+                        raise_items.push(key);
+                    }
                     st.drag_anchor = if has_pt && has_rect {
                         Some((pt.x, pt.y, wr.left, wr.top, wr.right, wr.bottom))
                     } else {
@@ -670,58 +813,54 @@ unsafe extern "system" fn desktop_subclass_proc(
                     st.group_drag_siblings = sibling_offsets.clone();
                 }
             }
-            crate::vibrancy::set_drag_mode_on_main_thread(key, true);
-            for &(sk, _, _, _, _) in &sibling_offsets {
-                crate::vibrancy::set_drag_mode_on_main_thread(sk, true);
+            for (rk, r_pinned) in restore_items {
+                restore_hwnd_normal_zorder(HWND(rk as *mut c_void), r_pinned);
+            }
+            for rk in raise_items {
+                raise_hwnd_normal_top(HWND(rk as *mut c_void));
             }
         }
         WM_EXITSIZEMOVE => {
             let mut final_sync: Option<(i32, i32, Vec<(isize, i32, i32, i32, i32)>)> = None;
-            let (affected_wids, released_sibs): (Vec<String>, Vec<isize>) =
-                if let Ok(mut map) = state_map().lock() {
-                    let mut ids = Vec::new();
-                    let sib_keys: Vec<isize> = map
-                        .get(&key)
-                        .map(|st| st.group_drag_siblings.iter().map(|s| s.0).collect())
-                        .unwrap_or_default();
+            let affected_wids: Vec<String> = if let Ok(mut map) = state_map().lock() {
+                let mut ids = Vec::new();
+                let sib_keys: Vec<isize> = map
+                    .get(&key)
+                    .map(|st| st.group_drag_siblings.iter().map(|s| s.0).collect())
+                    .unwrap_or_default();
 
-                    if let Some(st) = map.get_mut(&key) {
-                        if st.is_moving_group && !st.group_drag_siblings.is_empty() {
-                            let mut final_r = RECT::default();
-                            if GetWindowRect(hwnd, &mut final_r).is_ok() {
-                                final_sync = Some((
-                                    final_r.left,
-                                    final_r.top,
-                                    st.group_drag_siblings.clone(),
-                                ));
-                            }
-                        }
-                        st.is_moving_sizing = false;
-                        st.is_moving_group = false;
-                        st.last_group_sync_xy = None;
-                        st.drag_anchor = None;
-                        st.group_drag_siblings.clear();
-                        st.last_hover_ms = now_ms();
-                        ids.push(st.widget_id.clone());
-                    }
-                    for &sk in &sib_keys {
-                        if let Some(sst) = map.get_mut(&sk) {
-                            sst.is_moving_sizing = false;
-                            sst.is_moving_group = false;
-                            sst.last_group_sync_xy = None;
-                            sst.last_hover_ms = now_ms();
-                            ids.push(sst.widget_id.clone());
+                if let Some(st) = map.get_mut(&key) {
+                    if st.is_moving_group && !st.group_drag_siblings.is_empty() {
+                        let mut final_r = RECT::default();
+                        if GetWindowRect(hwnd, &mut final_r).is_ok() {
+                            final_sync = Some((
+                                final_r.left,
+                                final_r.top,
+                                st.group_drag_siblings.clone(),
+                            ));
                         }
                     }
-                    (ids, sib_keys)
-                } else {
-                    (vec![], vec![])
-                };
-
-            crate::vibrancy::set_drag_mode_on_main_thread(key, false);
-            for sk in released_sibs {
-                crate::vibrancy::set_drag_mode_on_main_thread(sk, false);
-            }
+                    st.is_moving_sizing = false;
+                    st.is_moving_group = false;
+                    st.last_group_sync_xy = None;
+                    st.drag_anchor = None;
+                    st.group_drag_siblings.clear();
+                    st.last_hover_ms = now_ms();
+                    ids.push(st.widget_id.clone());
+                }
+                for &sk in &sib_keys {
+                    if let Some(sst) = map.get_mut(&sk) {
+                        sst.is_moving_sizing = false;
+                        sst.is_moving_group = false;
+                        sst.last_group_sync_xy = None;
+                        sst.last_hover_ms = now_ms();
+                        ids.push(sst.widget_id.clone());
+                    }
+                }
+                ids
+            } else {
+                vec![]
+            };
 
             if let Some((fx, fy, sibs)) = final_sync {
                 move_group_siblings_atomic(fx, fy, &sibs);
@@ -1034,6 +1173,9 @@ unsafe extern "system" fn desktop_subclass_proc(
             let res = DefSubclassProc(hwnd, u_msg, w_param, l_param);
             if l_param.0 != 0 {
                 let wp = &*(l_param.0 as *const WINDOWPOS);
+                if (wp.flags & SWP_NOSIZE).0 == 0 {
+                    crate::vibrancy::sync_blur_bounds_on_main_thread(hwnd);
+                }
                 if (wp.flags & SWP_NOMOVE).0 == 0 {
                     let sync_payload = state_map().lock().ok().and_then(|mut map| {
                         let st = map.get_mut(&key)?;
@@ -1055,18 +1197,23 @@ unsafe extern "system" fn desktop_subclass_proc(
             }
             return res;
         }
+        0x02E0 /* WM_DPICHANGED */ => {
+            let res = DefSubclassProc(hwnd, u_msg, w_param, l_param);
+            crate::vibrancy::sync_blur_bounds_on_main_thread(hwnd);
+            return res;
+        }
         WM_WINDOWPOSCHANGING => {
             if l_param.0 != 0 {
-                let state = state_map()
-                    .lock()
-                    .ok()
-                    .and_then(|map| map.get(&key).map(|s| (s.allow_hide, s.pinned)));
-                if let Some((allow_hide, pinned)) = state {
+                let state = state_map().lock().ok().and_then(|map| {
+                    map.get(&key)
+                        .map(|s| (s.allow_hide, s.pinned, s.dock_popped_topmost))
+                });
+                if let Some((allow_hide, pinned, dock_popped_topmost)) = state {
                     let wp = &mut *(l_param.0 as *mut WINDOWPOS);
                     if !allow_hide {
                         wp.flags &= !SWP_HIDEWINDOW;
                     }
-                    if pinned {
+                    if pinned && !dock_popped_topmost {
                         wp.hwndInsertAfter = HWND_BOTTOM;
                     }
                 }
@@ -1079,6 +1226,7 @@ unsafe extern "system" fn desktop_subclass_proc(
             }
         }
         WM_NCDESTROY => {
+            crate::vibrancy::destroy_window_blur_on_main_thread(key);
             if let Ok(mut map) = state_map().lock() {
                 map.remove(&key);
             }
@@ -1132,7 +1280,13 @@ pub fn attach_to_desktop_on_main_thread(
             &border_none as *const _ as *const c_void,
             std::mem::size_of::<u32>() as u32,
         );
-        crate::vibrancy::sync_corner_preference_on_main_thread(key);
+        let no_round = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &no_round as *const _ as *const c_void,
+            std::mem::size_of_val(&no_round) as u32,
+        );
         let disable_transitions = BOOL(1);
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -1141,7 +1295,7 @@ pub fn attach_to_desktop_on_main_thread(
             std::mem::size_of::<BOOL>() as u32,
         );
 
-        let need_subclass = {
+        let (need_subclass, is_popped_topmost) = {
             let mut map = state_map()
                 .lock()
                 .map_err(|_| "Embed state mutex poisoned".to_string())?;
@@ -1159,6 +1313,7 @@ pub fn attach_to_desktop_on_main_thread(
                 docked_edge: None,
                 dock_collapsed: false,
                 dock_animating: false,
+                dock_popped_topmost: false,
                 expanded_rect: None,
                 drag_anchor: None,
                 group_drag_siblings: Vec::new(),
@@ -1169,11 +1324,12 @@ pub fn attach_to_desktop_on_main_thread(
             entry.widget_id = widget_id;
             entry.pinned = pinned;
             entry.widget_edge_hide = widget_edge_hide;
+            let popped = entry.dock_popped_topmost;
             if !entry.subclassed {
                 entry.subclassed = true;
-                true
+                (true, popped)
             } else {
-                false
+                (false, popped)
             }
         };
 
@@ -1189,16 +1345,21 @@ pub fn attach_to_desktop_on_main_thread(
             }
         }
 
-        let insert_after = if pinned { HWND_BOTTOM } else { HWND_NOTOPMOST };
-        let _ = SetWindowPos(
-            hwnd,
-            insert_after,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        if is_popped_topmost {
+            promote_hwnd_topmost(hwnd);
+        } else if pinned {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        } else {
+            raise_hwnd_normal_top(hwnd);
+        }
     }
 
     Ok(())
@@ -1325,7 +1486,8 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
     }
 
     if !effective_enabled {
-        let mut restore_items: Vec<(isize, String, Option<(i32, i32, i32, i32)>)> = Vec::new();
+        let mut restore_items: Vec<(isize, String, Option<(i32, i32, i32, i32)>, bool, bool)> =
+            Vec::new();
         if let Ok(mut map) = state_map().lock() {
             for (mk, mwid, _, _) in &members {
                 if let Some(st) = map.get_mut(mk) {
@@ -1334,35 +1496,54 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                     } else {
                         None
                     };
+                    let was_topmost = st.dock_popped_topmost;
+                    let pinned = st.pinned;
                     st.docked_edge = None;
                     st.dock_collapsed = false;
                     st.dock_animating = false;
+                    st.dock_popped_topmost = false;
                     st.expanded_rect = None;
-                    restore_items.push((*mk, mwid.clone(), res));
+                    restore_items.push((*mk, mwid.clone(), res, was_topmost, pinned));
                 }
             }
         }
-        let restore_move: Vec<(isize, i32, i32)> = restore_items
+        let restore_actions: Vec<(isize, Option<(i32, i32)>, bool, bool)> = restore_items
             .iter()
-            .filter_map(|(mk, _, r)| r.map(|(lx, ty, _, _)| (*mk, lx, ty)))
+            .filter_map(|(mk, _, r, was_topmost, pinned)| {
+                if r.is_some() || *was_topmost {
+                    Some((
+                        *mk,
+                        r.map(|(lx, ty, _, _)| (lx, ty)),
+                        *was_topmost,
+                        *pinned,
+                    ))
+                } else {
+                    None
+                }
+            })
             .collect();
-        if !restore_move.is_empty() {
+        if !restore_actions.is_empty() {
             let _ = window.run_on_main_thread(move || unsafe {
-                for (mk, lx, ty) in restore_move {
+                for (mk, xy_opt, was_topmost, pinned) in restore_actions {
                     crate::vibrancy::set_dock_collapsed_on_main_thread(mk, false);
-                    let _ = SetWindowPos(
-                        HWND(mk as *mut c_void),
-                        HWND::default(),
-                        lx,
-                        ty,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
+                    if was_topmost {
+                        restore_hwnd_normal_zorder(HWND(mk as *mut c_void), pinned);
+                    }
+                    if let Some((lx, ty)) = xy_opt {
+                        let _ = SetWindowPos(
+                            HWND(mk as *mut c_void),
+                            HWND::default(),
+                            lx,
+                            ty,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
                 }
             });
         }
-        for (_, mwid, _) in restore_items {
+        for (_, mwid, _, _, _) in restore_items {
             let _ = app.emit(
                 "widget:dock-state",
                 DockStatePayload {
@@ -1471,11 +1652,16 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
         }
 
         let ts = now_ms();
+        let mut release_zorder: Vec<(isize, bool)> = Vec::new();
         if let Ok(mut map) = state_map().lock() {
             for (mk, _, flushed) in &flushed_map {
                 if let Some(st) = map.get_mut(mk) {
                     st.docked_edge = chosen_edge;
                     st.dock_collapsed = false;
+                    if chosen_edge.is_none() && st.dock_popped_topmost {
+                        st.dock_popped_topmost = false;
+                        release_zorder.push((*mk, st.pinned));
+                    }
                     st.expanded_rect = if chosen_edge.is_some() {
                         Some(*flushed)
                     } else {
@@ -1484,6 +1670,9 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                     st.last_hover_ms = ts;
                 }
             }
+        }
+        for (rk, r_pinned) in release_zorder {
+            restore_hwnd_normal_zorder(HWND(rk as *mut c_void), r_pinned);
         }
 
         for (_, mwid, _) in flushed_map {
@@ -1697,6 +1886,7 @@ async fn animate_group_positions(
     items: Vec<GroupAnimItem>,
     edge: DockEdge,
     to_collapsed: bool,
+    promote_topmost: bool,
 ) {
     if items.is_empty() {
         return;
@@ -1720,16 +1910,60 @@ async fn animate_group_positions(
         .iter()
         .find_map(|it| app.get_webview_window(&it.widget_id));
 
-    let pre_keys: Vec<isize> = items.iter().map(|it| it.key).collect();
-    if let Some(ref win) = host_win {
-        let _ = win.run_on_main_thread(move || {
-            for k in pre_keys {
-                if !to_collapsed {
-                    crate::vibrancy::set_dock_collapsed_on_main_thread(k, false);
+    if !to_collapsed && promote_topmost {
+        let pre_keys: Vec<isize> = items.iter().map(|it| it.key).collect();
+        if let Ok(mut map) = state_map().lock() {
+            for k in &pre_keys {
+                if let Some(st) = map.get_mut(k) {
+                    st.dock_popped_topmost = true;
                 }
-                crate::vibrancy::set_drag_mode_on_main_thread(k, true);
             }
-        });
+        }
+        if let Some(ref win) = host_win {
+            let _ = win.run_on_main_thread(move || unsafe {
+                for k in pre_keys {
+                    crate::vibrancy::set_dock_collapsed_on_main_thread(k, false);
+                    promote_hwnd_topmost(HWND(k as *mut c_void));
+                }
+            });
+        }
+    } else if !to_collapsed && !promote_topmost {
+        let restore_list: Vec<(isize, bool)> = state_map()
+            .lock()
+            .ok()
+            .map(|mut map| {
+                items
+                    .iter()
+                    .filter_map(|it| {
+                        let st = map.get_mut(&it.key)?;
+                        let was = st.dock_popped_topmost;
+                        st.dock_popped_topmost = false;
+                        Some((it.key, st.pinned && was))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let all_keys: Vec<(isize, bool)> = items
+            .iter()
+            .map(|it| {
+                let restore = restore_list
+                    .iter()
+                    .find(|(k, _)| *k == it.key)
+                    .map(|(_, p)| *p)
+                    .unwrap_or(false);
+                (it.key, restore)
+            })
+            .collect();
+        if let Some(ref win) = host_win {
+            let _ = win.run_on_main_thread(move || unsafe {
+                for (k, was_topmost_pinned) in all_keys {
+                    crate::vibrancy::set_dock_collapsed_on_main_thread(k, false);
+                    if was_topmost_pinned {
+                        restore_hwnd_normal_zorder(HWND(k as *mut c_void), true);
+                    }
+                }
+            });
+        }
     }
 
     const STEPS: i32 = 16;
@@ -1765,26 +1999,38 @@ async fn animate_group_positions(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    let post_keys: Vec<isize> = items.iter().map(|it| it.key).collect();
-    if let Some(ref win) = host_win {
-        let _ = win.run_on_main_thread(move || {
-            for k in post_keys {
-                crate::vibrancy::set_drag_mode_on_main_thread(k, false);
-                if to_collapsed {
-                    crate::vibrancy::set_dock_collapsed_on_main_thread(k, true);
-                }
-            }
-        });
-    }
-
     let ts = now_ms();
+    let mut collapse_restore: Vec<(isize, bool)> = Vec::new();
     if let Ok(mut map) = state_map().lock() {
         for it in &items {
             if let Some(st) = map.get_mut(&it.key) {
                 st.dock_animating = false;
                 st.dock_collapsed = to_collapsed;
                 st.last_hover_ms = ts;
+                if to_collapsed && st.dock_popped_topmost {
+                    st.dock_popped_topmost = false;
+                    collapse_restore.push((it.key, st.pinned));
+                }
             }
+        }
+    }
+
+    let collapse_keys: Vec<isize> = if to_collapsed {
+        items.iter().map(|it| it.key).collect()
+    } else {
+        Vec::new()
+    };
+
+    if !collapse_restore.is_empty() || !collapse_keys.is_empty() {
+        if let Some(ref win) = host_win {
+            let _ = win.run_on_main_thread(move || unsafe {
+                for k in collapse_keys {
+                    crate::vibrancy::set_dock_collapsed_on_main_thread(k, true);
+                }
+                for (k, pinned) in collapse_restore {
+                    restore_hwnd_normal_zorder(HWND(k as *mut c_void), pinned);
+                }
+            });
         }
     }
 
@@ -1920,7 +2166,7 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                             }
                             let app_c = app.clone();
                             tauri::async_runtime::spawn(async move {
-                                animate_group_positions(&app_c, anim_items, edge, false).await;
+                                animate_group_positions(&app_c, anim_items, edge, false, false).await;
                             });
                         }
                     }
@@ -2004,7 +2250,7 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                         }
                         let app_c = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            animate_group_positions(&app_c, anim_items, edge, false).await;
+                            animate_group_positions(&app_c, anim_items, edge, false, true).await;
                         });
                     }
                 } else {
@@ -2076,7 +2322,7 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
 
                         let app_c = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            animate_group_positions(&app_c, anim_items, edge, true).await;
+                            animate_group_positions(&app_c, anim_items, edge, true, false).await;
                         });
                     }
                 }

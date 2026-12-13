@@ -13,7 +13,6 @@ import {
   ExternalLink,
   LayoutPanelTop,
   Magnet,
-  MousePointerClick,
   PanelLeftClose,
   Power,
   RefreshCw,
@@ -49,11 +48,13 @@ interface GeneralSettingsModalProps {
   generalConfig: GeneralConfig;
   widgets?: WidgetInstanceConfig[];
   weatherConfig: WeatherConfig;
+  defaultReminderOffsets: number[];
   editorWidth: number;
   editorHeight: number;
   editorTitleWrap: boolean;
   onUpdateGeneralConfig: (next: GeneralConfig) => void;
   onUpdateWeatherConfig: (next: WeatherConfig) => void;
+  onUpdateDefaultReminders: (offsets: number[]) => void;
   onUpdateWidget?: (widget: WidgetInstanceConfig) => void;
   onUpdateEditorPrefs: (prefs: {
     editorWidth: number;
@@ -78,15 +79,26 @@ const QUICK_DUE_TIMES = [
   { label: '21:00', value: '21:00' },
 ];
 
+const DEFAULT_REMINDER_OPTIONS = [
+  { label: '准时', period: 0 },
+  { label: '提前5分', period: -300 },
+  { label: '提前15分', period: -900 },
+  { label: '提前30分', period: -1800 },
+  { label: '提前1小时', period: -3600 },
+  { label: '提前1天', period: -86400 },
+];
+
 export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
   generalConfig,
   widgets = [],
   weatherConfig,
+  defaultReminderOffsets,
   editorWidth,
   editorHeight,
   editorTitleWrap,
   onUpdateGeneralConfig,
   onUpdateWeatherConfig,
+  onUpdateDefaultReminders,
   onUpdateWidget,
   onUpdateEditorPrefs,
 }) => {
@@ -725,52 +737,11 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
         </div>
       </div>
 
-      {/* 4. 事项创建与编辑框（点击创建方式 + 输入条详情 + 默认值 + 编辑框尺寸） */}
+      {/* 4. 事项创建与编辑框（输入条详情 + 新建默认值 + 编辑框尺寸） */}
       <div className="space-y-3 rounded-lg border border-white/10 bg-white/5 p-3">
         <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
           <LayoutPanelTop className="h-3.5 w-3.5 accent-text" />
           事项创建与编辑框
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
-            <MousePointerClick className="h-3.5 w-3.5 accent-text" />
-            点击日期新建方式
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateGeneralConfig({
-                  ...generalConfig,
-                  createTriggerMode: 'click_selected',
-                })
-              }
-              className={`rounded-md border px-2.5 py-2 text-center text-[11px] font-medium transition ${
-                generalConfig.createTriggerMode !== 'double_click'
-                  ? 'accent-soft-active'
-                  : 'border-white/10 bg-white/5 hover:bg-white/10'
-              }`}
-            >
-              单击已选日期或双击
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateGeneralConfig({
-                  ...generalConfig,
-                  createTriggerMode: 'double_click',
-                })
-              }
-              className={`rounded-md border px-2.5 py-2 text-center text-[11px] font-medium transition ${
-                generalConfig.createTriggerMode === 'double_click'
-                  ? 'accent-soft-active'
-                  : 'border-white/10 bg-white/5 hover:bg-white/10'
-              }`}
-            >
-              双击日期或点击 +
-            </button>
-          </div>
         </div>
 
         <label className="flex cursor-pointer items-center justify-between rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5">
@@ -790,14 +761,7 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
 
         {/* 新建事项默认到期时间 */}
         <div className="space-y-1.5 border-t border-white/10 pt-2.5">
-          <div className="flex items-center justify-between text-[11px] text-slate-300">
-            <span>新建事项默认到期时间</span>
-            <span className="text-[10px] text-slate-400">
-              {generalConfig.defaultDueTime && generalConfig.defaultDueTime !== '23:59'
-                ? generalConfig.defaultDueTime
-                : '未指定'}
-            </span>
-          </div>
+          <div className="text-[11px] text-slate-300">新建事项默认到期时间</div>
           <div className="flex flex-wrap items-center gap-1.5">
             {QUICK_DUE_TIMES.map((opt) => {
               const active = generalConfig.defaultDueTime === opt.value;
@@ -840,6 +804,35 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
           </div>
         </div>
 
+        {/* 新建事项默认提醒 */}
+        <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+          <div className="text-[11px] text-slate-300">新建事项默认提醒</div>
+          <div className="flex flex-wrap gap-1.5">
+            {DEFAULT_REMINDER_OPTIONS.map((opt) => {
+              const active = defaultReminderOffsets.includes(opt.period);
+              return (
+                <button
+                  key={opt.period}
+                  type="button"
+                  onClick={() => {
+                    const next = active
+                      ? defaultReminderOffsets.filter((v) => v !== opt.period)
+                      : [...defaultReminderOffsets, opt.period];
+                    onUpdateDefaultReminders(next);
+                  }}
+                  className={`rounded-full px-2.5 py-0.5 text-[10.5px] transition ${
+                    active
+                      ? 'accent-solid-btn font-semibold'
+                      : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* 新建事项默认优先级 */}
         <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
           <span className="text-[11px] text-slate-300">新建事项默认优先级</span>
@@ -874,8 +867,8 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
               type="button"
               onClick={() =>
                 onUpdateEditorPrefs({
-                  editorWidth: 388,
-                  editorHeight: 620,
+                  editorWidth: 400,
+                  editorHeight: 600,
                   editorTitleWrap: true,
                 })
               }
@@ -975,7 +968,7 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
         </label>
 
         <div className="flex items-center justify-between gap-2 text-[10.5px]">
-          <span className="truncate text-slate-400">
+          <span className="truncate text-slate-400" title={updateState.error || undefined}>
             {updateState.checking
               ? '正在检查更新...'
               : updateState.error

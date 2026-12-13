@@ -368,3 +368,58 @@ export function layoutMonthTasks(
     singleTasksByDay,
   };
 }
+
+export interface TaskBarLayoutInput {
+  availableHeight: number;
+  baseHeight: number;
+  minHeight: number;
+  maxHeight: number;
+  gap: number;
+  adaptive: boolean;
+  fallbackMaxTracks: number;
+}
+
+export interface TaskBarLayoutResult {
+  barHeight: number;
+  trackPitch: number;
+  maxTracks: number;
+}
+
+export function computeTaskBarLayout({
+  availableHeight,
+  baseHeight,
+  minHeight,
+  maxHeight,
+  gap,
+  adaptive,
+  fallbackMaxTracks,
+}: TaskBarLayoutInput): TaskBarLayoutResult {
+  const clampedBase = Math.max(minHeight, Math.min(maxHeight, Math.round(baseHeight)));
+
+  if (!adaptive || availableHeight < 0) {
+    const trackPitch = clampedBase + gap;
+    const maxTracks =
+      availableHeight >= 0
+        ? Math.max(0, Math.floor((availableHeight + gap) / trackPitch))
+        : fallbackMaxTracks;
+    return { barHeight: clampedBase, trackPitch, maxTracks };
+  }
+
+  if (availableHeight < minHeight) {
+    return { barHeight: minHeight, trackPitch: minHeight + gap, maxTracks: 0 };
+  }
+
+  if (availableHeight < clampedBase) {
+    const barHeight = Math.floor(availableHeight);
+    return { barHeight, trackPitch: barHeight + gap, maxTracks: 1 };
+  }
+
+  const maxTracks = Math.max(1, Math.floor((availableHeight + gap) / (clampedBase + gap)));
+  const stretched = Math.floor((availableHeight - (maxTracks - 1) * gap) / maxTracks);
+  const barHeight = Math.max(clampedBase, Math.min(maxHeight, stretched));
+  return {
+    barHeight,
+    trackPitch: barHeight + gap,
+    maxTracks,
+  };
+}

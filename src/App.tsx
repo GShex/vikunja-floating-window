@@ -67,7 +67,7 @@ import { WeatherPopover } from './components/layout/WeatherPopover';
 import { PeriodPickerPopover } from './components/layout/PeriodPickerPopover';
 import { QuickAddBar } from './components/layout/QuickAddBar';
 import { ProjectFilterPopover } from './components/layout/ProjectFilterPopover';
-import { WallpaperBlurBackdrop } from './components/layout/WallpaperBlurBackdrop';
+import { WidgetBackdrop } from './components/layout/WidgetBackdrop';
 import { MonthView } from './components/views/MonthView';
 import { WeekView } from './components/views/WeekView';
 import { TodayView } from './components/views/TodayView';
@@ -265,8 +265,8 @@ export const App: React.FC = () => {
   const [layout, setLayout] = useState<PersistedLayoutState>({
     globalTheme: DEFAULT_THEME,
     widgets: [],
-    editorWidth: 388,
-    editorHeight: 620,
+    editorWidth: 400,
+    editorHeight: 600,
     editorTitleWrap: true,
     weatherConfig: DEFAULT_WEATHER_CONFIG,
     generalConfig: DEFAULT_GENERAL_CONFIG,
@@ -324,8 +324,8 @@ export const App: React.FC = () => {
     () => layout.projectColors || {},
     [layout.projectColors],
   );
-  const editorWidth = layout.editorWidth ?? 388;
-  const editorHeight = layout.editorHeight ?? 620;
+  const editorWidth = layout.editorWidth ?? 400;
+  const editorHeight = layout.editorHeight ?? 600;
   const editorTitleWrap = layout.editorTitleWrap ?? true;
 
   useEffect(() => {
@@ -562,10 +562,7 @@ export const App: React.FC = () => {
     root.style.setProperty('--widget-accent-border', `rgba(${ar}, ${ag}, ${ab}, 0.78)`);
     root.style.setProperty('--widget-accent-text', accentTheme.accentColor || '#F4C2D7');
 
-    const bgRgba =
-      effectiveTheme.backdrop === 'transparent'
-        ? hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity)
-        : hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity * 0.88);
+    const bgRgba = hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity);
     root.style.setProperty('--widget-bg-rgba', bgRgba);
   }, [effectiveTheme, isSettingsWindow, isEditorWindow, isFilterWindow, isReminderWindow, layout.globalTheme]);
 
@@ -983,6 +980,7 @@ export const App: React.FC = () => {
             widget={filterTargetWidget}
             weatherGlobalEnabled={weatherConfig.enabled}
             quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
+            taskFontSize={filterTheme.taskFontSize || 11}
             onUpdateProjectColors={handleUpdateProjectColors}
             onToggleQuickAddOpenDetails={(enabled) =>
               handleUpdateGeneralConfig({ ...generalConfig, quickAddOpenDetails: enabled })
@@ -994,6 +992,7 @@ export const App: React.FC = () => {
                 refreshWeather(weatherConfig, false).catch(() => {});
               }
             }}
+            onPreviewWidget={handlePreviewWidget}
             onUpdateWidget={handleUpdateWidget}
             onClose={closePopover}
           />
@@ -1262,7 +1261,7 @@ export const App: React.FC = () => {
 
   if (isSettingsWindow) {
     return (
-      <div className="flex h-full w-full flex-col rounded-xl border border-white/15 bg-slate-950/80 text-slate-100 backdrop-blur-xl">
+      <div className="flex h-full w-full flex-col rounded-xl border border-white/15 bg-slate-950/95 text-slate-100">
         <div
           onMouseDown={(e) => {
             if (e.button === 0 && !(e.target as HTMLElement).closest('button')) {
@@ -1356,20 +1355,20 @@ export const App: React.FC = () => {
               generalConfig={generalConfig}
               widgets={layout.widgets}
               weatherConfig={weatherConfig}
+              defaultReminderOffsets={layout.defaultReminderOffsets || []}
               editorWidth={editorWidth}
               editorHeight={editorHeight}
               editorTitleWrap={editorTitleWrap}
               onUpdateGeneralConfig={handleUpdateGeneralConfig}
               onUpdateWeatherConfig={handleUpdateWeatherConfig}
+              onUpdateDefaultReminders={handleSaveDefaultReminders}
               onUpdateWidget={handleUpdateWidget}
               onUpdateEditorPrefs={handleUpdateEditorPrefs}
             />
           ) : settingsTab === 'notifications' ? (
             <NotificationSettingsModal
               notificationConfig={notificationConfig}
-              defaultReminderOffsets={layout.defaultReminderOffsets || []}
               onUpdateNotificationConfig={handleUpdateNotificationConfig}
-              onUpdateDefaultReminders={handleSaveDefaultReminders}
             />
           ) : (
             <AuthModal />
@@ -1441,10 +1440,7 @@ export const App: React.FC = () => {
               borderTopRightRadius: `${arcLongPx}px ${peekPx}px`,
             }
     : null;
-  const bgTintRgba =
-    effectiveTheme.backdrop === 'transparent'
-      ? hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity)
-      : hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity * 0.88);
+  const bgTintRgba = hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity);
 
   return (
     <div
@@ -1461,11 +1457,7 @@ export const App: React.FC = () => {
       }`}
       style={{
         transition: 'none',
-        borderRadius: isCollapsedDock
-          ? '0px'
-          : effectiveTheme.blurIntensity > 0
-            ? '8px'
-            : undefined,
+        borderRadius: isCollapsedDock ? '0px' : undefined,
         boxShadow: isCollapsedDock
           ? 'none'
           : !pinned
@@ -1474,11 +1466,7 @@ export const App: React.FC = () => {
       }}
     >
       <div className={isCollapsedDock ? 'invisible pointer-events-none' : ''}>
-        <WallpaperBlurBackdrop
-          backdrop={effectiveTheme.backdrop}
-          tintRgba={bgTintRgba}
-          blurIntensity={effectiveTheme.blurIntensity}
-        />
+        <WidgetBackdrop tintRgba={bgTintRgba} />
       </div>
 
       {isCollapsedDock && collapsedBarStyle && (
@@ -1593,9 +1581,10 @@ export const App: React.FC = () => {
             projects={snapshot.projects}
             projectColors={projectColors}
             theme={effectiveTheme}
+            taskBarHeight={currentWidget?.taskBarHeight ?? null}
+            taskBarHeightAuto={currentWidget?.taskBarHeightAuto ?? true}
             showChineseCalendar={currentWidget?.showChineseCalendar ?? true}
             showWeather={widgetShowWeather}
-            createTriggerMode={generalConfig.createTriggerMode}
             onSelectDate={(dk) => setSelectedDateKey(dk)}
             onCreateAtDate={handleOpenCreateEditor}
             onEditTask={handleOpenEditEditor}
@@ -1613,9 +1602,10 @@ export const App: React.FC = () => {
             projects={snapshot.projects}
             projectColors={projectColors}
             theme={effectiveTheme}
+            taskBarHeight={currentWidget?.taskBarHeight ?? null}
+            taskBarHeightAuto={currentWidget?.taskBarHeightAuto ?? true}
             showChineseCalendar={currentWidget?.showChineseCalendar ?? true}
             showWeather={widgetShowWeather}
-            createTriggerMode={generalConfig.createTriggerMode}
             onSelectDate={(dk) => setSelectedDateKey(dk)}
             onCreateAtDate={handleOpenCreateEditor}
             onEditTask={handleOpenEditEditor}
@@ -1631,6 +1621,7 @@ export const App: React.FC = () => {
             projects={snapshot.projects}
             projectColors={projectColors}
             theme={effectiveTheme}
+            taskBarHeight={currentWidget?.taskBarHeight ?? null}
             onEditTask={handleOpenEditEditor}
             onToggleDone={handleToggleDone}
             onDeferTomorrow={handleDeferTomorrow}

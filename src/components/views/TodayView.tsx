@@ -27,6 +27,7 @@ interface TodayViewProps {
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
+  taskBarHeight?: number | null;
   onEditTask: (task: VikunjaTask, el: HTMLElement) => void;
   onToggleDone: (task: VikunjaTask) => void;
   onDeferTomorrow: (task: VikunjaTask) => void;
@@ -38,6 +39,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   projects,
   projectColors,
   theme,
+  taskBarHeight,
   onEditTask,
   onToggleDone,
   onDeferTomorrow,
@@ -133,13 +135,22 @@ export const TodayView: React.FC<TodayViewProps> = ({
         : null;
     const proj = projectMap.get(task.project_id);
     const hasRepeat = (task.repeat_after ?? 0) > 0 || task.repeat_mode === 1;
+    const customH =
+      taskBarHeight != null ? Math.max(22, Math.min(64, Math.round(taskBarHeight))) : null;
+    const pyClass =
+      customH && customH <= 28 ? 'py-0.5' : customH && customH <= 36 ? 'py-1' : 'py-1.5';
 
     return (
       <div
         key={task.id}
         onClick={(e) => onEditTask(task, e.currentTarget)}
-        style={{ backgroundColor: bg, color: textColor, textShadow }}
-        className="widget-task-text group flex cursor-pointer items-center justify-between gap-2 rounded-[5px] px-2.5 py-1.5 text-xs transition hover:brightness-105"
+        style={{
+          backgroundColor: bg,
+          color: textColor,
+          textShadow,
+          minHeight: customH ? `${customH}px` : undefined,
+        }}
+        className={`widget-task-text group flex cursor-pointer items-center justify-between gap-2 rounded-[5px] px-2.5 ${pyClass} text-xs transition hover:brightness-105`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <button

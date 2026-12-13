@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
 import dayjs from 'dayjs';
@@ -19,12 +19,15 @@ import {
   useWeatherStore,
 } from '../../services/weatherService';
 import {
+  SpanningBarSegment,
+  computeTaskBarLayout,
   getTaskFontOpticalStyle,
   getTaskSpanRange,
   getWeekStartDayjs,
   resolveTaskBarStyle,
   resolveTaskColor,
 } from '../../utils/calendarGrid';
+import { DayTasksPopover } from '../layout/DayTasksPopover';
 
 dayjs.extend(isoWeek);
 
@@ -36,9 +39,10 @@ interface WeekViewProps {
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
+  taskBarHeight?: number | null;
+  taskBarHeightAuto?: boolean;
   showChineseCalendar: boolean;
   showWeather: boolean;
-  createTriggerMode?: 'click_selected' | 'double_click';
   onSelectDate: (dateKey: string) => void;
   onCreateAtDate: (dateKey: string, el: HTMLElement) => void;
   onEditTask: (task: VikunjaTask, el: HTMLElement) => void;
@@ -60,6 +64,7 @@ const DraggableWeekCard: React.FC<{
   color: string;
   theme: WidgetThemeConfig;
   taskFontSize: number;
+  barHeight: number;
   hiddenForResize: boolean;
   onEdit: (el: HTMLElement) => void;
   onToggleDone: () => void;
@@ -76,6 +81,7 @@ const DraggableWeekCard: React.FC<{
   color,
   theme,
   taskFontSize,
+  barHeight,
   hiddenForResize,
   onEdit,
   onToggleDone,
@@ -107,6 +113,15 @@ const DraggableWeekCard: React.FC<{
   const hasRepeat = (task.repeat_after ?? 0) > 0 || task.repeat_mode === 1;
   const hasReminder = (task.reminders?.length ?? 0) > 0;
   const priColor = PRIORITY_COLORS[task.priority];
+  const lineH = Math.ceil(taskFontSize * 1.25);
+  const hasMeta = Boolean(
+    timeStr || priColor || hasRepeat || hasReminder || (task.labels?.length ?? 0) > 0,
+  );
+  const canShowMetaRow = hasMeta && barHeight >= lineH + 18;
+  const canWrapTwoLines = canShowMetaRow
+    ? barHeight >= 2 * lineH + 20
+    : barHeight >= 2 * lineH + 8;
+  const isCompactSingleLine = !canShowMetaRow && !canWrapTwoLines;
 
   return (
     <div
@@ -117,16 +132,19 @@ const DraggableWeekCard: React.FC<{
         e.stopPropagation();
         onEdit(e.currentTarget);
       }}
+      onDoubleClick={(e) => e.stopPropagation()}
       style={{
         backgroundColor: bg,
         color: textColor,
         textShadow,
         transform: CSS.Translate.toString(transform),
-        opacity: hiddenForResize ? 0.25 : isDragging ? 0.35 : 1,
+        opacity: hiddenForResize ? 0 : isDragging ? 0.35 : 1,
+        pointerEvents: hiddenForResize ? 'none' : undefined,
+        height: `${barHeight}px`,
         fontSize: `${taskFontSize}px`,
         ...optical,
       }}
-      className="widget-task-text group relative flex cursor-pointer flex-col gap-1 rounded-[4px] p-1.5 transition hover:brightness-105"
+      className="widget-task-text group relative flex shrink-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-[3px] px-1.5 transition hover:brightness-105"
       title={task.title}
     >
       <div
@@ -139,54 +157,71 @@ const DraggableWeekCard: React.FC<{
         className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
         title="向左拖动设置更早开始日期"
       >
-        <span className="h-3 w-[2px] rounded-full bg-current/70" />
+        <span className="h-2.5 w-[2px] rounded-full bg-current/70" />
       </div>
 
-      <div className="flex items-start gap-1.5">
-        <button
-          type="button"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleDone();
-          }}
-          className={`mt-[1px] flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-current/55 transition ${
-            task.done ? 'bg-current/25' : 'hover:bg-current/15'
-          }`}
-        >
-          {task.done && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-        </button>
-        <span
-          className={`line-clamp-2 flex-1 leading-snug ${
-            task.done ? 'line-through' : ''
-          }`}
-        >
-          {task.title}
-        </span>
-      </div>
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleDone();
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className={`relative z-30 flex shrink-0 items-center justify-center rounded-full border border-current/55 transition ${
+          isCompactSingleLine ? 'h-3 w-3' : 'h-3.5 w-3.5'
+        } ${task.done ? 'bg-current/25' : 'hover:bg-current/15'}`}
+      >
+        {task.done && (
+          <Check className={`${isCompactSingleLine ? 'h-2 w-2' : 'h-2.5 w-2.5'} stroke-[3]`} />
+        )}
+      </button>
 
-      {(timeStr || priColor || hasRepeat || hasReminder || (task.labels?.length ?? 0) > 0) && (
-        <div className="flex flex-wrap items-center gap-1.5 pl-5 text-[10px] opacity-80">
-          {timeStr && <span className="font-mono">{timeStr}</span>}
-          {priColor && (
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: priColor }}
-              title={`优先级 ${task.priority}`}
-            />
+      {isCompactSingleLine ? (
+        <>
+          <span
+            className={`min-w-0 flex-1 truncate leading-none ${
+              task.done ? 'line-through' : ''
+            }`}
+          >
+            {task.title}
+          </span>
+          {hasRepeat && <Repeat className="h-2.5 w-2.5 shrink-0 opacity-65" />}
+        </>
+      ) : (
+        <div className="flex min-w-0 flex-1 flex-col justify-center gap-[2px] overflow-hidden">
+          <span
+            className={`min-w-0 ${
+              canWrapTwoLines ? 'line-clamp-2 leading-tight' : 'truncate leading-none'
+            } ${task.done ? 'line-through' : ''}`}
+          >
+            {task.title}
+          </span>
+
+          {canShowMetaRow && (
+            <div className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10px] leading-none opacity-80">
+              {timeStr && <span className="font-mono">{timeStr}</span>}
+              {priColor && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: priColor }}
+                  title={`优先级 ${task.priority}`}
+                />
+              )}
+              {hasRepeat && <Repeat className="h-2.5 w-2.5 shrink-0" />}
+              {hasReminder && <Bell className="h-2.5 w-2.5 shrink-0" />}
+              {(task.labels || []).slice(0, 3).map((lb) => (
+                <span
+                  key={lb.id}
+                  className="h-1.5 w-3 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: normalizeHexColor(lb.hex_color) || 'var(--widget-accent)',
+                  }}
+                  title={lb.title}
+                />
+              ))}
+            </div>
           )}
-          {hasRepeat && <Repeat className="h-2.5 w-2.5" />}
-          {hasReminder && <Bell className="h-2.5 w-2.5" />}
-          {(task.labels || []).slice(0, 3).map((lb) => (
-            <span
-              key={lb.id}
-              className="h-1.5 w-3 rounded-full"
-              style={{
-                backgroundColor: normalizeHexColor(lb.hex_color) || 'var(--widget-accent)',
-              }}
-              title={lb.title}
-            />
-          ))}
         </div>
       )}
 
@@ -200,8 +235,200 @@ const DraggableWeekCard: React.FC<{
         className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
         title="向右拖动延长结束日期"
       >
-        <span className="h-3 w-[2px] rounded-full bg-current/70" />
+        <span className="h-2.5 w-[2px] rounded-full bg-current/70" />
       </div>
+    </div>
+  );
+};
+
+const DraggableWeekSpanBar: React.FC<{
+  seg: SpanningBarSegment;
+  theme: WidgetThemeConfig;
+  taskFontSize: number;
+  barHeight: number;
+  topPx: number;
+  hiddenForResize: boolean;
+  onClick: (el: HTMLElement) => void;
+  onToggleDone: () => void;
+  onStartResize: (
+    task: VikunjaTask,
+    edge: 'start' | 'end',
+    clientX: number,
+    barEl: HTMLElement | null,
+  ) => void;
+}> = ({
+  seg,
+  theme,
+  taskFontSize,
+  barHeight,
+  topPx,
+  hiddenForResize,
+  onClick,
+  onToggleDone,
+  onStartResize,
+}) => {
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+    id: `week-span-${seg.task.id}`,
+    data: { task: seg.task },
+  });
+  const { bg, textColor, textShadow } = resolveTaskBarStyle(
+    seg.color,
+    theme.taskBarOpacity,
+    theme.taskTextOpacity,
+    theme.taskTextColor,
+    theme.tintColor,
+    seg.task.done,
+  );
+  const optical = getTaskFontOpticalStyle(taskFontSize);
+
+  const dueDate = parseVikunjaDate(seg.task.due_date);
+  const timeStr = useMemo(() => {
+    if (!dueDate) return null;
+    const d = dayjs(dueDate);
+    if (d.hour() === 23 && d.minute() === 59) return null;
+    if (d.hour() === 0 && d.minute() === 0) return null;
+    return d.format('HH:mm');
+  }, [dueDate]);
+
+  const hasRepeat = (seg.task.repeat_after ?? 0) > 0 || seg.task.repeat_mode === 1;
+  const hasReminder = (seg.task.reminders?.length ?? 0) > 0;
+  const priColor = PRIORITY_COLORS[seg.task.priority];
+  const lineH = Math.ceil(taskFontSize * 1.25);
+  const hasMeta = Boolean(
+    timeStr || priColor || hasRepeat || hasReminder || (seg.task.labels?.length ?? 0) > 0,
+  );
+  const canShowMetaRow = hasMeta && barHeight >= lineH + 18;
+  const canWrapTwoLines = canShowMetaRow
+    ? barHeight >= 2 * lineH + 20
+    : barHeight >= 2 * lineH + 8;
+  const isCompactSingleLine = !canShowMetaRow && !canWrapTwoLines;
+
+  const leftPct = (seg.startCol / 7) * 100;
+  const widthPct = (seg.spanCols / 7) * 100;
+
+  return (
+    <div
+      ref={setNodeRef}
+      {...listeners}
+      {...attributes}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick(e.currentTarget);
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+      style={{
+        left: `calc(${leftPct}% + ${seg.continuesLeft ? 0 : 6}px)`,
+        width: `calc(${widthPct}% - ${(seg.continuesLeft ? 0 : 6) + (seg.continuesRight ? 0 : 6)}px)`,
+        top: `${topPx}px`,
+        height: `${barHeight}px`,
+        fontSize: `${taskFontSize}px`,
+        backgroundColor: bg,
+        color: textColor,
+        textShadow,
+        transform: CSS.Translate.toString(transform),
+        opacity: hiddenForResize ? 0 : isDragging ? 0.35 : 1,
+        pointerEvents: hiddenForResize ? 'none' : undefined,
+        ...optical,
+      }}
+      className="widget-task-text group pointer-events-auto absolute z-10 flex cursor-pointer items-center gap-1.5 overflow-hidden rounded-[3px] px-1.5 hover:brightness-105"
+      title={seg.task.title}
+    >
+      {!seg.continuesLeft && (
+        <div
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            onStartResize(seg.task, 'start', e.clientX, e.currentTarget.parentElement);
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
+          title="拖动调整开始日期"
+        >
+          <span className="h-2.5 w-[2px] rounded-full bg-current/75" />
+        </div>
+      )}
+
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleDone();
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className={`relative z-30 flex shrink-0 items-center justify-center rounded-full border border-current/55 transition ${
+          isCompactSingleLine ? 'h-3 w-3' : 'h-3.5 w-3.5'
+        } ${seg.task.done ? 'bg-current/25' : 'hover:bg-current/15'}`}
+      >
+        {seg.task.done && (
+          <Check className={`${isCompactSingleLine ? 'h-2 w-2' : 'h-2.5 w-2.5'} stroke-[3]`} />
+        )}
+      </button>
+
+      {isCompactSingleLine ? (
+        <>
+          <span
+            className={`min-w-0 flex-1 truncate leading-none ${
+              seg.task.done ? 'line-through' : ''
+            }`}
+          >
+            {seg.task.title}
+          </span>
+          {hasRepeat && <Repeat className="h-2.5 w-2.5 shrink-0 opacity-65" />}
+        </>
+      ) : (
+        <div className="flex min-w-0 flex-1 flex-col justify-center gap-[2px] overflow-hidden">
+          <span
+            className={`min-w-0 ${
+              canWrapTwoLines ? 'line-clamp-2 leading-tight' : 'truncate leading-none'
+            } ${seg.task.done ? 'line-through' : ''}`}
+          >
+            {seg.task.title}
+          </span>
+
+          {canShowMetaRow && (
+            <div className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[10px] leading-none opacity-80">
+              {timeStr && <span className="font-mono">{timeStr}</span>}
+              {priColor && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: priColor }}
+                  title={`优先级 ${seg.task.priority}`}
+                />
+              )}
+              {hasRepeat && <Repeat className="h-2.5 w-2.5 shrink-0" />}
+              {hasReminder && <Bell className="h-2.5 w-2.5 shrink-0" />}
+              {(seg.task.labels || []).slice(0, 3).map((lb) => (
+                <span
+                  key={lb.id}
+                  className="h-1.5 w-3 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: normalizeHexColor(lb.hex_color) || 'var(--widget-accent)',
+                  }}
+                  title={lb.title}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!seg.continuesRight && (
+        <div
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            onStartResize(seg.task, 'end', e.clientX, e.currentTarget.parentElement);
+          }}
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
+          title="拖动调整结束日期"
+        >
+          <span className="h-2.5 w-[2px] rounded-full bg-current/75" />
+        </div>
+      )}
     </div>
   );
 };
@@ -210,19 +437,26 @@ const DroppableWeekColumn: React.FC<{
   day: dayjs.Dayjs;
   weekdayLabel: string;
   isSelected: boolean;
-  isNarrow: boolean;
   isLast: boolean;
-  tasks: VikunjaTask[];
+  visibleSpanTracks: number;
+  visibleTasks: VikunjaTask[];
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
+  dateFontSize: number;
+  taskFontSize: number;
+  barHeight: number;
+  trackPitch: number;
+  headerHeight: number;
+  headerRow1Height: number;
+  headerRow2Height: number;
+  hasMetaRow: boolean;
   showChineseCalendar: boolean;
-  showWeather: boolean;
-  createTriggerMode: 'click_selected' | 'double_click';
   dayForecast?: DayWeatherForecast;
   resizingTaskId: number | null;
   onSelect: () => void;
-  onDoubleClickCreate: (el: HTMLElement) => void;
+  onCreateAtDate: (el: HTMLElement) => void;
+  onOpenDayTasks: () => void;
   onEditTask: (task: VikunjaTask, el: HTMLElement) => void;
   onToggleDone: (task: VikunjaTask) => void;
   onStartResize: (
@@ -236,19 +470,26 @@ const DroppableWeekColumn: React.FC<{
   day,
   weekdayLabel,
   isSelected,
-  isNarrow,
   isLast,
-  tasks,
+  visibleSpanTracks,
+  visibleTasks,
   projects,
   projectColors,
   theme,
+  dateFontSize,
+  taskFontSize,
+  barHeight,
+  trackPitch,
+  headerHeight,
+  headerRow1Height,
+  headerRow2Height,
+  hasMetaRow,
   showChineseCalendar,
-  showWeather,
-  createTriggerMode,
   dayForecast,
   resizingTaskId,
   onSelect,
-  onDoubleClickCreate,
+  onCreateAtDate,
+  onOpenDayTasks,
   onEditTask,
   onToggleDone,
   onStartResize,
@@ -267,45 +508,16 @@ const DroppableWeekColumn: React.FC<{
   );
 
   const borderColor = 'var(--widget-grid-border)';
-  const dateFontSize = theme.dateFontSize || 12;
-  const taskFontSize = theme.taskFontSize || 11;
   const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
-  const hasMetaRow = showChineseCalendar || showWeather;
-
-  const plusButtonEl = (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        const colEl = e.currentTarget.closest('.group\\/wcol') as HTMLElement | null;
-        onDoubleClickCreate(colEl || e.currentTarget);
-      }}
-      className={
-        isNarrow
-          ? 'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-slate-900/80 text-white opacity-0 shadow-sm transition hover:bg-slate-800/95 group-hover/wcol:opacity-100'
-          : 'pointer-events-none absolute right-0 top-1/2 z-10 inline-flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded bg-slate-900/80 text-white opacity-0 shadow-sm transition hover:bg-slate-800/95 group-hover/wcol:pointer-events-auto group-hover/wcol:opacity-100'
-      }
-      title={`在 ${dateKey} 新建事件`}
-    >
-      <Plus className="h-2.5 w-2.5" />
-    </button>
-  );
 
   return (
     <div
       ref={setNodeRef}
       data-date-key={dateKey}
-      onClick={(e) => {
-        if (isSelected && createTriggerMode !== 'double_click') {
-          onDoubleClickCreate(e.currentTarget);
-        } else {
-          onSelect();
-        }
-      }}
-      onDoubleClick={(e) => onDoubleClickCreate(e.currentTarget)}
+      onClick={() => onSelect()}
+      onDoubleClick={() => onOpenDayTasks()}
       style={{
-        borderRight: !isNarrow && !isLast ? `1px solid ${borderColor}` : 'none',
-        borderBottom: isNarrow && !isLast ? `1px solid ${borderColor}` : 'none',
+        borderRight: !isLast ? `1px solid ${borderColor}` : 'none',
         background: isOver
           ? 'var(--widget-accent-medium)'
           : isToday
@@ -321,10 +533,14 @@ const DroppableWeekColumn: React.FC<{
       }}
       className="group/wcol flex min-h-0 flex-col p-1.5 transition-colors"
     >
-      {isNarrow ? (
+      <div
+        style={{ height: `${headerHeight}px`, fontSize: `${dateFontSize}px` }}
+        className="mb-1.5 flex shrink-0 flex-col gap-[2px]"
+      >
+        {/* 第一行：周几 + 日期（悬浮 + 按钮以右上角浮层形式出现，避免挤压文字） */}
         <div
-          style={{ fontSize: `${dateFontSize}px` }}
-          className="mb-1.5 flex shrink-0 items-center justify-between gap-1 whitespace-nowrap"
+          style={{ height: `${headerRow1Height}px` }}
+          className="relative flex shrink-0 items-center justify-between gap-1 whitespace-nowrap leading-none"
         >
           <div className="flex min-w-0 items-center gap-1 whitespace-nowrap">
             <span className="shrink-0 whitespace-nowrap font-medium opacity-85">
@@ -349,35 +565,59 @@ const DroppableWeekColumn: React.FC<{
               {day.format('MM.DD')}
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-            {cnInfo && (
-              <span
-                style={{ fontSize: `${Math.max(8.5, dateFontSize - 1.5)}px` }}
-                className={`whitespace-nowrap ${cnInfo.isJieQi ? 'accent-text font-medium' : 'opacity-75'}`}
-              >
-                {cnInfo.lunarText}
-              </span>
-            )}
-            {cnInfo?.holidayBadge && (
-              <span
-                style={{
-                  width: `${Math.max(12, dateFontSize + 2)}px`,
-                  height: `${Math.max(12, dateFontSize + 2)}px`,
-                  fontSize: `${Math.max(8, dateFontSize - 3)}px`,
-                  backgroundColor:
-                    cnInfo.holidayBadge === '休'
-                      ? 'var(--widget-rest-bg)'
-                      : 'var(--widget-work-bg)',
-                  color:
-                    cnInfo.holidayBadge === '休'
-                      ? 'var(--widget-rest-fg)'
-                      : 'var(--widget-work-fg)',
-                }}
-                className="inline-flex shrink-0 items-center justify-center rounded-[2px] font-bold no-text-shadow"
-              >
-                {cnInfo.holidayBadge}
-              </span>
-            )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const colEl = e.currentTarget.closest('.group\\/wcol') as HTMLElement | null;
+              onCreateAtDate(colEl || e.currentTarget);
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="pointer-events-none absolute right-0 top-1/2 z-10 inline-flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded bg-slate-900/80 text-white opacity-0 shadow-sm transition hover:bg-slate-800/95 group-hover/wcol:pointer-events-auto group-hover/wcol:opacity-100"
+            title={`在 ${dateKey} 新建事件`}
+          >
+            <Plus className="h-2.5 w-2.5" />
+          </button>
+        </div>
+
+        {/* 第二行：农历/休班 与 天气分列左右，互不挤压 */}
+        {hasMetaRow && (
+          <div
+            style={{ height: `${headerRow2Height}px` }}
+            className="flex shrink-0 items-center justify-between gap-1 whitespace-nowrap leading-none"
+          >
+            <div className="flex min-w-0 items-center gap-1">
+              {cnInfo && (
+                <span
+                  style={{ fontSize: `${Math.max(8.5, dateFontSize - 1.5)}px` }}
+                  className={`truncate whitespace-nowrap ${
+                    cnInfo.isJieQi ? 'accent-text font-medium' : 'opacity-75'
+                  }`}
+                >
+                  {cnInfo.lunarText}
+                </span>
+              )}
+              {cnInfo?.holidayBadge && (
+                <span
+                  style={{
+                    width: `${Math.max(12, dateFontSize + 2)}px`,
+                    height: `${Math.max(12, dateFontSize + 2)}px`,
+                    fontSize: `${Math.max(8, dateFontSize - 3)}px`,
+                    backgroundColor:
+                      cnInfo.holidayBadge === '休'
+                        ? 'var(--widget-rest-bg)'
+                        : 'var(--widget-work-bg)',
+                    color:
+                      cnInfo.holidayBadge === '休'
+                        ? 'var(--widget-rest-fg)'
+                        : 'var(--widget-work-fg)',
+                  }}
+                  className="inline-flex shrink-0 items-center justify-center rounded-[2px] font-bold no-text-shadow"
+                >
+                  {cnInfo.holidayBadge}
+                </span>
+              )}
+            </div>
             {dayForecast && (
               <span
                 style={{ fontSize: `${Math.max(8.5, dateFontSize - 2.5)}px` }}
@@ -388,94 +628,17 @@ const DroppableWeekColumn: React.FC<{
                 {dayForecast.highTemp !== null && <span>{dayForecast.highTemp}°</span>}
               </span>
             )}
-            {plusButtonEl}
           </div>
-        </div>
-      ) : (
-        <div
-          style={{ fontSize: `${dateFontSize}px` }}
-          className="mb-1.5 flex shrink-0 flex-col gap-0.5"
-        >
-          {/* 第一行：周几 + 日期（悬浮 + 按钮以右上角浮层形式出现，避免挤压文字） */}
-          <div className="relative flex items-center justify-between gap-1 whitespace-nowrap leading-none">
-            <div className="flex min-w-0 items-center gap-1 whitespace-nowrap">
-              <span className="shrink-0 whitespace-nowrap font-medium opacity-85">
-                {weekdayLabel}
-              </span>
-              <span
-                className={
-                  isToday
-                    ? 'inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-0.5 font-bold leading-none no-text-shadow'
-                    : 'shrink-0 whitespace-nowrap font-semibold'
-                }
-                style={
-                  isToday
-                    ? {
-                        fontSize: `${Math.max(9.5, dateFontSize - 0.5)}px`,
-                        backgroundColor: 'var(--widget-accent)',
-                        color: 'var(--widget-accent-fg)',
-                      }
-                    : undefined
-                }
-              >
-                {day.format('MM.DD')}
-              </span>
-            </div>
-            {plusButtonEl}
-          </div>
+        )}
+      </div>
 
-          {/* 第二行：农历/休班 与 天气分列左右，互不挤压 */}
-          {hasMetaRow && (
-            <div className="flex min-h-[15px] items-center justify-between gap-1 whitespace-nowrap leading-none">
-              <div className="flex min-w-0 items-center gap-1">
-                {cnInfo && (
-                  <span
-                    style={{ fontSize: `${Math.max(8.5, dateFontSize - 1.5)}px` }}
-                    className={`truncate whitespace-nowrap ${
-                      cnInfo.isJieQi ? 'accent-text font-medium' : 'opacity-75'
-                    }`}
-                  >
-                    {cnInfo.lunarText}
-                  </span>
-                )}
-                {cnInfo?.holidayBadge && (
-                  <span
-                    style={{
-                      width: `${Math.max(12, dateFontSize + 2)}px`,
-                      height: `${Math.max(12, dateFontSize + 2)}px`,
-                      fontSize: `${Math.max(8, dateFontSize - 3)}px`,
-                      backgroundColor:
-                        cnInfo.holidayBadge === '休'
-                          ? 'var(--widget-rest-bg)'
-                          : 'var(--widget-work-bg)',
-                      color:
-                        cnInfo.holidayBadge === '休'
-                          ? 'var(--widget-rest-fg)'
-                          : 'var(--widget-work-fg)',
-                    }}
-                    className="inline-flex shrink-0 items-center justify-center rounded-[2px] font-bold no-text-shadow"
-                  >
-                    {cnInfo.holidayBadge}
-                  </span>
-                )}
-              </div>
-              {dayForecast && (
-                <span
-                  style={{ fontSize: `${Math.max(8.5, dateFontSize - 2.5)}px` }}
-                  className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap opacity-80"
-                  title={dayForecast.text}
-                >
-                  {renderWeatherIcon(dayForecast.dayText, 'h-2.5 w-2.5 shrink-0')}
-                  {dayForecast.highTemp !== null && <span>{dayForecast.highTemp}°</span>}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="widget-scroll-hairline flex flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
-        {tasks.map((task) => (
+      <div
+        className="flex min-h-0 flex-1 flex-col gap-[3px] overflow-hidden"
+        style={{
+          paddingTop: visibleSpanTracks > 0 ? `${visibleSpanTracks * trackPitch}px` : undefined,
+        }}
+      >
+        {visibleTasks.map((task) => (
           <DraggableWeekCard
             key={task.id}
             task={task}
@@ -483,6 +646,7 @@ const DroppableWeekColumn: React.FC<{
             color={resolveTaskColor(task, projects, defaultTaskColor, projectColors)}
             theme={theme}
             taskFontSize={taskFontSize}
+            barHeight={barHeight}
             hiddenForResize={resizingTaskId === task.id}
             onEdit={(el) => onEditTask(task, el)}
             onToggleDone={() => onToggleDone(task)}
@@ -518,9 +682,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
   projects,
   projectColors,
   theme,
+  taskBarHeight,
+  taskBarHeightAuto = true,
   showChineseCalendar,
   showWeather,
-  createTriggerMode = 'click_selected',
   onSelectDate,
   onCreateAtDate,
   onEditTask,
@@ -529,9 +694,26 @@ export const WeekView: React.FC<WeekViewProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const columnsGridRef = useRef<HTMLDivElement | null>(null);
-  const isNarrow = false;
+  const [dayTasksDateKey, setDayTasksDateKey] = useState<string | null>(null);
+  const [gridInnerHeight, setGridInnerHeight] = useState(0);
   const [resizeSession, setResizeSession] = useState<WeekFluidSession | null>(null);
   const [resizeVisual, setResizeVisual] = useState<WeekFluidVisual | null>(null);
+
+  useLayoutEffect(() => {
+    const el = columnsGridRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.clientHeight);
+      if (next > 0) {
+        setGridInnerHeight((prev) => (prev === next ? prev : next));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const sessionRef = useRef<WeekFluidSession | null>(null);
   const targetColRef = useRef<number>(0);
@@ -555,7 +737,25 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
   const weekFirstDay = weekDays[0].startOf('day');
   const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
+  const dateFontSize = theme.dateFontSize || 12;
   const taskFontSize = theme.taskFontSize || 11;
+  const autoBarHeight = 33;
+  const gap = 3;
+  const hasMetaRow = showChineseCalendar || showWeather;
+  const headerRow1Height = dateFontSize + 6;
+  const headerRow2Height = Math.max(15, dateFontSize + 3);
+  const headerHeight = hasMetaRow ? headerRow1Height + 2 + headerRow2Height : headerRow1Height;
+  const spanTopBase = 6 + headerHeight + 6;
+  const availableListHeight = gridInnerHeight > 0 ? Math.max(0, gridInnerHeight - spanTopBase - 7) : -1;
+  const { barHeight, trackPitch, maxTracks } = computeTaskBarLayout({
+    availableHeight: availableListHeight,
+    baseHeight: taskBarHeight ?? autoBarHeight,
+    minHeight: 14,
+    maxHeight: 60,
+    gap,
+    adaptive: Boolean(taskBarHeightAuto),
+    fallbackMaxTracks: 6,
+  });
 
   const clientXToWeekPos = (clientX: number) => {
     const el = columnsGridRef.current || containerRef.current;
@@ -588,8 +788,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
     const activeIdx = edge === 'start' ? origStartIdx : origEndIdx;
     const initCol = edge === 'start' ? origStartIdx : origEndIdx + 1;
 
-    let topPx = 28;
-    let heightPx = taskFontSize + 7;
+    let topPx = spanTopBase;
+    let heightPx = barHeight;
     const containerEl = containerRef.current;
     if (containerEl && barEl) {
       const barRect = barEl.getBoundingClientRect();
@@ -651,20 +851,6 @@ export const WeekView: React.FC<WeekViewProps> = ({
     rafId = window.requestAnimationFrame(tick);
 
     const handleMove = (e: PointerEvent) => {
-      if (isNarrow) {
-        const el = document
-          .elementFromPoint(e.clientX, e.clientY)
-          ?.closest('[data-date-key]') as HTMLElement | null;
-        const hoveredKey = el?.dataset.dateKey;
-        if (hoveredKey) {
-          const idx = dayjs(hoveredKey).startOf('day').diff(weekFirstDay, 'day');
-          if (idx >= 0 && idx <= 6) {
-            hoveredColRef.current = idx;
-            targetColRef.current = idx + 0.5;
-          }
-        }
-        return;
-      }
       const pos = clientXToWeekPos(e.clientX);
       if (!pos) return;
       targetColRef.current = pos.colFloat;
@@ -704,13 +890,15 @@ export const WeekView: React.FC<WeekViewProps> = ({
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
     };
-  }, [resizeSession, isNarrow, weekFirstDay, onResizeTaskSpan]);
+  }, [resizeSession, weekFirstDay, onResizeTaskSpan]);
 
-  const { spanningTasks, tasksByDay } = useMemo(() => {
+  const { spanningSegments, tasksByDay } = useMemo(() => {
     const weekStart = weekDays[0].startOf('day');
     const weekEnd = weekDays[6].startOf('day');
-    const spans: {
+    const rawSpans: {
       task: VikunjaTask;
+      startDay: dayjs.Dayjs;
+      endDay: dayjs.Dayjs;
       startCol: number;
       spanCols: number;
       continuesLeft: boolean;
@@ -727,8 +915,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
           const clippedEnd = span.endDay.isAfter(weekEnd, 'day') ? weekEnd : span.endDay;
           const startCol = clippedStart.diff(weekStart, 'day');
           const spanCols = clippedEnd.diff(clippedStart, 'day') + 1;
-          spans.push({
+          rawSpans.push({
             task,
+            startDay: span.startDay,
+            endDay: span.endDay,
             startCol,
             spanCols,
             continuesLeft: span.startDay.isBefore(weekStart, 'day'),
@@ -744,6 +934,48 @@ export const WeekView: React.FC<WeekViewProps> = ({
       }
     }
 
+    rawSpans.sort((a, b) => {
+      const diffStart = a.startDay.valueOf() - b.startDay.valueOf();
+      if (diffStart !== 0) return diffStart;
+      return b.endDay.valueOf() - a.endDay.valueOf();
+    });
+
+    const tracks: boolean[][] = [];
+    const segments: SpanningBarSegment[] = [];
+    for (const item of rawSpans) {
+      const endCol = item.startCol + item.spanCols - 1;
+      let trackIndex = 0;
+      while (true) {
+        if (!tracks[trackIndex]) {
+          tracks[trackIndex] = new Array(7).fill(false);
+        }
+        let free = true;
+        for (let c = item.startCol; c <= endCol; c += 1) {
+          if (tracks[trackIndex][c]) {
+            free = false;
+            break;
+          }
+        }
+        if (free) {
+          for (let c = item.startCol; c <= endCol; c += 1) {
+            tracks[trackIndex][c] = true;
+          }
+          break;
+        }
+        trackIndex += 1;
+      }
+      segments.push({
+        task: item.task,
+        weekIndex: 0,
+        startCol: item.startCol,
+        spanCols: item.spanCols,
+        trackIndex,
+        continuesLeft: item.continuesLeft,
+        continuesRight: item.continuesRight,
+        color: item.color,
+      });
+    }
+
     for (const [k, list] of byDay.entries()) {
       list.sort((a, b) => {
         if (a.done !== b.done) return a.done ? 1 : -1;
@@ -755,11 +987,35 @@ export const WeekView: React.FC<WeekViewProps> = ({
       byDay.set(k, list);
     }
 
-    return { spanningTasks: spans, tasksByDay: byDay };
+    return { spanningSegments: segments, tasksByDay: byDay };
   }, [tasks, weekDays, projects, projectColors, defaultTaskColor]);
 
+  const { visibleSpanSegs, visibleTasksByCol, visibleSpanTracksByCol } = useMemo(() => {
+    const visSpans = spanningSegments.filter((seg) => seg.trackIndex < maxTracks);
+    const spanTracksByCol: number[] = [];
+    const dayTasksByCol: VikunjaTask[][] = [];
+    for (let c = 0; c < 7; c += 1) {
+      let maxTrack = -1;
+      for (const seg of visSpans) {
+        if (c >= seg.startCol && c < seg.startCol + seg.spanCols) {
+          if (seg.trackIndex > maxTrack) maxTrack = seg.trackIndex;
+        }
+      }
+      const visSpanTracks = maxTrack + 1;
+      spanTracksByCol.push(visSpanTracks);
+      const dk = weekDays[c].format('YYYY-MM-DD');
+      const limit = Math.max(0, maxTracks - visSpanTracks);
+      dayTasksByCol.push((tasksByDay.get(dk) || []).slice(0, limit));
+    }
+    return {
+      visibleSpanSegs: visSpans,
+      visibleTasksByCol: dayTasksByCol,
+      visibleSpanTracksByCol: spanTracksByCol,
+    };
+  }, [spanningSegments, tasksByDay, weekDays, maxTracks]);
+
   const fluidBarGeom = useMemo(() => {
-    if (!resizeSession || !resizeVisual || isNarrow) return null;
+    if (!resizeSession || !resizeVisual) return null;
     const { fixedIdx, edge } = resizeSession;
     const anim = resizeVisual.animCol;
 
@@ -790,7 +1046,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       leftPct: (visS / 7) * 100,
       widthPct: ((visE - visS) / 7) * 100,
     };
-  }, [resizeSession, resizeVisual, isNarrow]);
+  }, [resizeSession, resizeVisual]);
 
   const resizeDateLabel = useMemo(() => {
     if (!resizeSession || !resizeVisual) return null;
@@ -810,96 +1066,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
 
   return (
     <div ref={containerRef} className="relative mt-2 flex min-h-0 flex-1 flex-col">
-      {/* 顶部跨天任务泳道 */}
-      {spanningTasks.length > 0 && (
-        <div
-          className="mb-1.5 shrink-0 space-y-1 rounded-[2px] p-1"
-          style={{ border: `1px solid ${borderColor}` }}
-        >
-          <div className="px-0.5 text-[10px] opacity-70">跨天事项</div>
-          {spanningTasks.map(
-            ({ task, startCol, spanCols, continuesLeft, continuesRight, color }) => {
-              const { bg, textColor, textShadow } = resolveTaskBarStyle(
-                color,
-                theme.taskBarOpacity,
-                theme.taskTextOpacity,
-                theme.taskTextColor,
-                theme.tintColor,
-                task.done,
-              );
-              const optical = getTaskFontOpticalStyle(taskFontSize);
-              const isHidden = resizeSession?.task.id === task.id && !isNarrow;
-              return (
-                <div key={task.id} className="grid grid-cols-7">
-                  <div
-                    onClick={(e) => handleSafeEdit(task, e.currentTarget)}
-                    style={{
-                      gridColumn: `${startCol + 1} / span ${spanCols}`,
-                      backgroundColor: bg,
-                      color: textColor,
-                      textShadow,
-                      opacity: isHidden ? 0.2 : 1,
-                      height: `${taskFontSize + 7}px`,
-                      fontSize: `${taskFontSize}px`,
-                      ...optical,
-                    }}
-                    className="widget-task-text group relative flex cursor-pointer items-center rounded-[2px] px-1.5 hover:brightness-105"
-                  >
-                    {!continuesLeft && (
-                      <div
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          startRangeResize(
-                            task,
-                            'start',
-                            undefined,
-                            e.clientX,
-                            e.currentTarget.parentElement,
-                          );
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                        className="absolute inset-y-0 left-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-start pl-[1px] opacity-0 transition group-hover:opacity-100"
-                      >
-                        <span className="h-2.5 w-[2px] rounded-full bg-current/75" />
-                      </div>
-                    )}
-                    <span className={`truncate ${task.done ? 'line-through' : ''}`}>
-                      {task.title}
-                    </span>
-                    {!continuesRight && (
-                      <div
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          startRangeResize(
-                            task,
-                            'end',
-                            undefined,
-                            e.clientX,
-                            e.currentTarget.parentElement,
-                          );
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                        className="absolute inset-y-0 right-0 z-20 flex w-2.5 cursor-ew-resize items-center justify-end pr-[1px] opacity-0 transition group-hover:opacity-100"
-                      >
-                        <span className="h-2.5 w-[2px] rounded-full bg-current/75" />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            },
-          )}
-        </div>
-      )}
-
-      {/* 7 列纵向看板（窄窗自动切单列流） */}
+      {/* 7 列统一周历网格（跨天条直接绘制在各列顶部并由下方任务自动避让，取消滚动条） */}
       <div
         ref={columnsGridRef}
-        className={`min-h-0 flex-1 overflow-hidden rounded-[2px] ${
-          isNarrow ? 'widget-scroll-hairline flex flex-col overflow-y-auto' : 'grid grid-cols-7'
-        }`}
+        className="relative grid min-h-0 flex-1 grid-cols-7 overflow-hidden rounded-[2px]"
         style={{ border: `1px solid ${borderColor}` }}
       >
         {weekDays.map((day, idx) => {
@@ -910,25 +1080,52 @@ export const WeekView: React.FC<WeekViewProps> = ({
               day={day}
               weekdayLabel={shortWeekdays[idx]}
               isSelected={dk === selectedDateKey}
-              isNarrow={isNarrow}
               isLast={idx === 6}
-              tasks={tasksByDay.get(dk) || []}
+              visibleSpanTracks={visibleSpanTracksByCol[idx]}
+              visibleTasks={visibleTasksByCol[idx]}
               projects={projects}
               projectColors={projectColors}
               theme={theme}
+              dateFontSize={dateFontSize}
+              taskFontSize={taskFontSize}
+              barHeight={barHeight}
+              trackPitch={trackPitch}
+              headerHeight={headerHeight}
+              headerRow1Height={headerRow1Height}
+              headerRow2Height={headerRow2Height}
+              hasMetaRow={hasMetaRow}
               showChineseCalendar={showChineseCalendar}
-              showWeather={showWeather}
-              createTriggerMode={createTriggerMode}
               dayForecast={showWeather ? weather?.forecasts?.[dk] : undefined}
               resizingTaskId={resizeSession?.task.id ?? null}
               onSelect={() => onSelectDate(dk)}
-              onDoubleClickCreate={(el) => onCreateAtDate(dk, el)}
+              onCreateAtDate={(el) => onCreateAtDate(dk, el)}
+              onOpenDayTasks={() => setDayTasksDateKey(dk)}
               onEditTask={handleSafeEdit}
               onToggleDone={onToggleDone}
               onStartResize={startRangeResize}
             />
           );
         })}
+
+        {/* 周视图跨天连续横条层 */}
+        <div className="pointer-events-none absolute inset-0">
+          {visibleSpanSegs.map((seg) => (
+            <DraggableWeekSpanBar
+              key={seg.task.id}
+              seg={seg}
+              theme={theme}
+              taskFontSize={taskFontSize}
+              barHeight={barHeight}
+              topPx={spanTopBase + seg.trackIndex * trackPitch}
+              hiddenForResize={resizeSession?.task.id === seg.task.id}
+              onClick={(el) => handleSafeEdit(seg.task, el)}
+              onToggleDone={() => onToggleDone(seg.task)}
+              onStartResize={(task, edge, cx, barEl) =>
+                startRangeResize(task, edge, undefined, cx, barEl)
+              }
+            />
+          ))}
+        </div>
       </div>
 
       {/* 周视图丝滑跟手实时拉伸预览条 */}
@@ -974,6 +1171,19 @@ export const WeekView: React.FC<WeekViewProps> = ({
           日程范围：{resizeDateLabel}
         </div>
       )}
+
+      {/* 双击日期列弹出的当天全部事项浮层 */}
+      <DayTasksPopover
+        dateKey={dayTasksDateKey}
+        tasks={tasks}
+        projects={projects}
+        projectColors={projectColors}
+        theme={theme}
+        onClose={() => setDayTasksDateKey(null)}
+        onEditTask={handleSafeEdit}
+        onToggleDone={onToggleDone}
+        onCreateAtDate={onCreateAtDate}
+      />
     </div>
   );
 };

@@ -2,11 +2,10 @@ use crate::desktop_embed::{
     attach_to_desktop_on_main_thread, enumerate_system_fonts, evaluate_window_edge_dock,
     find_snapped_widget_cluster, get_primary_work_area_logical, is_foreground_owned_by,
     is_widget_busy_for_bounds, native_start_move_drag, native_start_resize_drag,
-    set_native_interaction_config, set_pinned_state, set_widget_edge_hide,
-    set_widget_edge_hide_only, set_widget_min_size, set_widget_popup_open, set_widget_snap_group,
-    set_window_visibility_controlled, NativeInteractionConfig,
+    release_all_dock_topmost, set_native_interaction_config, set_pinned_state,
+    set_widget_edge_hide, set_widget_edge_hide_only, set_widget_min_size, set_widget_popup_open,
+    set_widget_snap_group, set_window_visibility_controlled, NativeInteractionConfig,
 };
-use crate::vibrancy::{apply_backdrop_on_main_thread, apply_backdrop, BackdropEffect};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -51,32 +50,6 @@ fn schedule_aux_window_reclaim(
     });
 }
 
-fn layout_has_any_blur(layout: &PersistedLayoutState) -> bool {
-    layout.widgets.iter().any(|w| {
-        let blur = if !w.use_global_theme {
-            w.custom_theme
-                .as_ref()
-                .and_then(|ov| ov.blur_intensity)
-                .unwrap_or(layout.global_theme.blur_intensity)
-        } else {
-            layout.global_theme.blur_intensity
-        };
-        blur > 0
-    })
-}
-
-fn prune_wallpaper_cache_if_unused(app: &AppHandle) {
-    let state = app.state::<WindowManagerState>();
-    let any_blur = state
-        .layout
-        .lock()
-        .map(|g| layout_has_any_blur(&g))
-        .unwrap_or(true);
-    if !any_blur {
-        crate::wallpaper::clear_wallpaper_cache(app);
-    }
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewMode {
@@ -94,7 +67,6 @@ impl Default for ViewMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WidgetThemeConfig {
-    pub backdrop: BackdropEffect,
     pub tint_color: String,
     pub tint_opacity: u8,
     pub text_color: String,
@@ -157,7 +129,6 @@ fn default_work_badge_color() -> String {
 impl Default for WidgetThemeConfig {
     fn default() -> Self {
         Self {
-            backdrop: BackdropEffect::Transparent,
             tint_color: "#0d1410".to_string(),
             tint_opacity: 12,
             text_color: "#FFFFFF".to_string(),
@@ -183,8 +154,6 @@ impl Default for WidgetThemeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WidgetThemeOverride {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub backdrop: Option<BackdropEffect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tint_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -267,6 +236,10 @@ pub struct WidgetInstanceConfig {
     pub edge_hide_enabled: bool,
     #[serde(default)]
     pub snap_group_id: Option<String>,
+    #[serde(default)]
+    pub task_bar_height: Option<u8>,
+    #[serde(default = "default_visible")]
+    pub task_bar_height_auto: bool,
 }
 
 fn default_visible() -> bool {
@@ -316,11 +289,11 @@ impl Default for WeatherConfig {
 }
 
 fn default_editor_width() -> u16 {
-    388
+    400
 }
 
 fn default_editor_height() -> u16 {
-    620
+    600
 }
 
 fn default_edge_peek_width() -> u8 {
@@ -544,6 +517,8 @@ impl Default for PersistedLayoutState {
                 visible: true,
                 edge_hide_enabled: true,
                 snap_group_id: None,
+                task_bar_height: None,
+                task_bar_height_auto: true,
             }],
             custom_presets: Vec::new(),
             default_reminder_offsets: Vec::new(),
@@ -616,7 +591,6 @@ pub struct FilterWindowPayload {
 pub struct WindowManagerState {
     pub layout: Mutex<PersistedLayoutState>,
     pub sync_leader: Mutex<Option<String>>,
-    pub dragging_windows: Mutex<HashMap<String, bool>>,
     pub settings_context: Mutex<SettingsContextPayload>,
     pub editor_context: Mutex<Option<EditorWindowPayload>>,
     pub filter_context: Mutex<Option<FilterWindowPayload>>,
@@ -641,7 +615,9 @@ impl WindowManagerState {
         if layout.widgets.is_empty() {
             layout = PersistedLayoutState::default();
         }
-        if layout.editor_width == 368 && layout.editor_height == 510 {
+        if (layout.editor_width == 368 && layout.editor_height == 510)
+            || (layout.editor_width == 388 && layout.editor_height == 620)
+        {
             layout.editor_width = default_editor_width();
             layout.editor_height = default_editor_height();
         }
@@ -653,7 +629,6 @@ impl WindowManagerState {
         Self {
             layout: Mutex::new(layout),
             sync_leader: Mutex::new(None),
-            dragging_windows: Mutex::new(HashMap::new()),
             settings_context: Mutex::new(SettingsContextPayload {
                 tab: "appearance".to_string(),
                 target_widget_id: None,
@@ -682,9 +657,6 @@ impl WindowManagerState {
         if let Some(widget) = guard.widgets.iter().find(|w| w.id == widget_id) {
             if !widget.use_global_theme {
                 if let Some(ov) = &widget.custom_theme {
-                    if let Some(b) = ov.backdrop {
-                        theme.backdrop = b;
-                    }
                     if let Some(ref c) = ov.tint_color {
                         theme.tint_color = c.clone();
                     }
@@ -825,12 +797,17 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
         .inner_size(init_w, init_h)
         .min_inner_size(min_w, min_h);
 
+    #[cfg(target_os = "windows")]
+    let builder = builder.no_redirection_bitmap(true);
+
     let window = builder
         .build()
         .map_err(|e| format!("Failed to build widget window {}: {e}", config.id))?;
 
-    let state = app.state::<WindowManagerState>();
-    let theme = state.effective_theme_for(&config.id);
+    let init_blur = app
+        .state::<WindowManagerState>()
+        .effective_theme_for(&config.id)
+        .blur_intensity;
     let pinned = config.pinned_to_desktop;
     let widget_edge_hide = config.edge_hide_enabled;
     let snap_group_id = config.snap_group_id.clone();
@@ -843,18 +820,13 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
 
     let _ = window.run_on_main_thread(move || {
         let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
+        crate::vibrancy::ensure_window_blur_for_window_on_main_thread(&win_for_main, init_blur);
         set_widget_min_size(&wid_for_main, min_w, min_h);
         set_widget_snap_group(&wid_for_main, snap_group_id.clone());
-        apply_backdrop_on_main_thread(
-            &win_for_main,
-            theme.backdrop,
-            &theme.tint_color,
-            theme.tint_opacity,
-            theme.blur_intensity,
-        );
         if should_show {
             let _ = win_for_main.show();
             let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
+            crate::vibrancy::sync_blur_bounds_for_window_on_main_thread(&win_for_main);
             set_widget_min_size(&wid_for_main, min_w, min_h);
             set_widget_snap_group(&wid_for_main, snap_group_id);
             evaluate_window_edge_dock(&app_for_main, &wid_for_main);
@@ -988,6 +960,8 @@ pub fn create_new_widget(app: &AppHandle, view_mode: ViewMode) -> Result<WidgetI
             visible: true,
             edge_hide_enabled: true,
             snap_group_id: None,
+            task_bar_height: None,
+            task_bar_height_auto: true,
         };
         guard.widgets.push(cfg.clone());
         cfg
@@ -1004,6 +978,7 @@ pub fn open_settings_window(
     tab: &str,
     target_widget_id: Option<String>,
 ) -> Result<(), String> {
+    release_all_dock_topmost(app);
     let state = app.state::<WindowManagerState>();
     let next_ctx = SettingsContextPayload {
         tab: tab.to_string(),
@@ -1027,7 +1002,7 @@ pub fn open_settings_window(
         _ => "外观设置",
     };
 
-    let win = WebviewWindowBuilder::new(
+    let _win = WebviewWindowBuilder::new(
         app,
         SETTINGS_WINDOW_LABEL,
         WebviewUrl::App("index.html".into()),
@@ -1045,10 +1020,6 @@ pub fn open_settings_window(
     .build()
     .map_err(|e| format!("Failed to open settings window: {e}"))?;
 
-    let win_clone = win.clone();
-    let _ = win.run_on_main_thread(move || {
-        apply_backdrop_on_main_thread(&win_clone, BackdropEffect::Acrylic, "#14181c", 72, 75);
-    });
     ensure_sync_leader(app);
     Ok(())
 }
@@ -1168,14 +1139,8 @@ pub fn apply_theme_to_all_or_target(app: &AppHandle, target_widget_id: Option<&s
 
     for id in ids {
         if let Some(win) = app.get_webview_window(&id) {
-            let theme = state.effective_theme_for(&id);
-            let _ = apply_backdrop(
-                &win,
-                theme.backdrop,
-                theme.tint_color,
-                theme.tint_opacity,
-                theme.blur_intensity,
-            );
+            let blur = state.effective_theme_for(&id).blur_intensity;
+            let _ = crate::vibrancy::apply_blur_intensity(&win, blur);
         }
     }
     broadcast_layout(app);
@@ -1224,7 +1189,6 @@ pub fn update_global_theme(app: AppHandle, theme: WidgetThemeConfig) -> Result<(
     }
     state.save_layout();
     apply_theme_to_all_or_target(&app, None);
-    prune_wallpaper_cache_if_unused(&app);
     Ok(())
 }
 
@@ -1303,20 +1267,11 @@ fn apply_widget_config_internal(
             }
         }
 
-        let theme = state.effective_theme_for(&config.id);
-        let _ = apply_backdrop(
-            &win,
-            theme.backdrop,
-            theme.tint_color,
-            theme.tint_opacity,
-            theme.blur_intensity,
-        );
+        let blur = state.effective_theme_for(&config.id).blur_intensity;
+        let _ = crate::vibrancy::apply_blur_intensity(&win, blur);
         evaluate_window_edge_dock(app, &config.id);
     }
 
-    if persist {
-        prune_wallpaper_cache_if_unused(app);
-    }
     broadcast_layout(app);
     Ok(())
 }
@@ -1417,38 +1372,7 @@ pub fn close_widget_window(app: AppHandle, widget_id: String) -> Result<(), Stri
         evaluate_window_edge_dock(&app, rid);
     }
     ensure_sync_leader(&app);
-    prune_wallpaper_cache_if_unused(&app);
     broadcast_layout(&app);
-    Ok(())
-}
-
-#[tauri::command]
-pub fn set_window_backdrop(
-    app: AppHandle,
-    widget_id: String,
-    backdrop: BackdropEffect,
-    tint_color: String,
-    tint_opacity: u8,
-    blur_intensity: u8,
-) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window(&widget_id) {
-        apply_backdrop(&win, backdrop, tint_color, tint_opacity, blur_intensity)?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn begin_interactive_move_resize(app: AppHandle, widget_id: String) -> Result<(), String> {
-    let state = app.state::<WindowManagerState>();
-    if let Ok(mut map) = state.dragging_windows.lock() {
-        map.insert(widget_id.clone(), true);
-    }
-    let theme = state.effective_theme_for(&widget_id);
-    if theme.blur_intensity > 0 || matches!(theme.backdrop, BackdropEffect::Acrylic) {
-        if let Some(win) = app.get_webview_window(&widget_id) {
-            crate::vibrancy::clear_for_drag(&win)?;
-        }
-    }
     Ok(())
 }
 
@@ -1466,27 +1390,6 @@ pub fn finalize_group_move_resize(app: &AppHandle, widget_ids: &[String]) {
     if let Some(first_id) = widget_ids.first() {
         evaluate_window_edge_dock(app, first_id);
     }
-}
-
-#[tauri::command]
-pub fn end_interactive_move_resize(app: AppHandle, widget_id: String) -> Result<(), String> {
-    let state = app.state::<WindowManagerState>();
-    if let Ok(mut map) = state.dragging_windows.lock() {
-        map.remove(&widget_id);
-    }
-    if let Some(win) = app.get_webview_window(&widget_id) {
-        sync_window_bounds(&app, &win, &widget_id);
-        evaluate_window_edge_dock(&app, &widget_id);
-        let theme = state.effective_theme_for(&widget_id);
-        apply_backdrop(
-            &win,
-            theme.backdrop,
-            theme.tint_color,
-            theme.tint_opacity,
-            theme.blur_intensity,
-        )?;
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1862,13 +1765,14 @@ pub async fn open_task_editor(
         .layout
         .lock()
         .map(|g| (g.editor_width.max(320) as f64, g.editor_height.max(420) as f64))
-        .unwrap_or((388.0, 620.0));
+        .unwrap_or((400.0, 600.0));
 
     let (pos_x, pos_y) = compute_editor_position(&app, &payload, ed_w, ed_h);
 
     if let Some(existing) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
         let _ = existing.set_size(Size::Logical(LogicalSize::new(ed_w, ed_h)));
         let _ = existing.set_position(Position::Logical(LogicalPosition::new(pos_x, pos_y)));
+        let _ = existing.set_always_on_top(true);
         let _ = app.emit("editor:open-target", &payload);
         let _ = existing.show();
         let _ = existing.set_focus();
@@ -1990,7 +1894,7 @@ fn initial_size_for_popover(payload: &FilterWindowPayload) -> (f64, f64) {
         "period" => (248.0, 276.0),
         "close_prompt" => (184.0, 82.0),
         "quickadd_project" => (196.0, 210.0),
-        _ => (292.0, 476.0),
+        _ => (292.0, 532.0),
     }
 }
 
@@ -2121,6 +2025,7 @@ pub async fn toggle_filter_popover(
     if let Some(existing) = app.get_webview_window(FILTER_WINDOW_LABEL) {
         let _ = existing.set_size(Size::Logical(LogicalSize::new(fw, fh)));
         let _ = existing.set_position(Position::Logical(LogicalPosition::new(pos_x, pos_y)));
+        let _ = existing.set_always_on_top(true);
         let _ = app.emit("filter:open-target", &payload);
         let _ = existing.show();
         let _ = existing.set_focus();

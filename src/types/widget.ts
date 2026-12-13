@@ -1,9 +1,7 @@
 export type ViewMode = 'month' | 'week' | 'today';
-export type BackdropEffect = 'transparent' | 'acrylic';
 export type WeatherProviderId = 'nmc' | 'itboy' | 'meizu' | 'open_meteo';
 
 export interface WidgetThemeConfig {
-  backdrop: BackdropEffect;
   tintColor: string;
   tintOpacity: number;
   textColor: string;
@@ -46,6 +44,8 @@ export interface WidgetInstanceConfig {
   visible: boolean;
   edgeHideEnabled?: boolean;
   snapGroupId?: string | null;
+  taskBarHeight?: number | null;
+  taskBarHeightAuto?: boolean;
 }
 
 export interface CustomThemePreset {
@@ -182,7 +182,6 @@ export interface PersistedLayoutState {
 }
 
 export const DEFAULT_THEME: WidgetThemeConfig = {
-  backdrop: 'transparent',
   tintColor: '#0d1410',
   tintOpacity: 12,
   textColor: '#FFFFFF',
@@ -210,14 +209,22 @@ export interface ThemePreset {
   theme: WidgetThemeConfig;
 }
 
+export function formatThemePresetSummary(
+  theme: Pick<WidgetThemeConfig, 'tintOpacity' | 'blurIntensity'>,
+): string {
+  const opacity = Math.max(0, Math.min(100, Math.round(theme.tintOpacity ?? 0)));
+  const blur = Math.max(0, Math.min(100, Math.round(theme.blurIntensity ?? 0)));
+  const mode = opacity <= 0 ? '透明' : opacity >= 100 ? '不透明' : '半透明';
+  return `${mode} · ${opacity}%透明度 · ${blur}%模糊度`;
+}
+
 export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'bamboo-minimal',
-    name: '竹林极简',
-    description: '透明 · 12% 底色 · 柔粉',
+    name: '竹林清风柔粉',
+    description: '半透明 · 12%透明度 · 0%模糊度',
     theme: {
       ...DEFAULT_THEME,
-      backdrop: 'transparent',
       tintColor: '#0d1410',
       tintOpacity: 12,
       textColor: '#FFFFFF',
@@ -231,11 +238,10 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'pure-sticker',
-    name: '无界纯透贴纸',
-    description: '全透明 · 0% 底色 · 冰蓝',
+    name: '无界纯透冰蓝',
+    description: '透明 · 0%透明度 · 0%模糊度',
     theme: {
       ...DEFAULT_THEME,
-      backdrop: 'transparent',
       tintColor: '#000000',
       tintOpacity: 0,
       textColor: '#FFFFFF',
@@ -249,11 +255,10 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'soft-gaussian',
-    name: '清透柔焦',
-    description: '半透明 · 32% 模糊 · 薄荷绿',
+    name: '清透薄荷柔雾',
+    description: '半透明 · 22%透明度 · 32%模糊度',
     theme: {
       ...DEFAULT_THEME,
-      backdrop: 'transparent',
       tintColor: '#0f172a',
       tintOpacity: 22,
       textColor: '#F8FAFC',
@@ -267,11 +272,10 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'dark-acrylic',
-    name: '深邃暗夜亚克力',
-    description: '亚克力 · 深色磨砂 · 冰川蓝',
+    name: '深邃暗夜冰蓝',
+    description: '半透明 · 48%透明度 · 68%模糊度',
     theme: {
       ...DEFAULT_THEME,
-      backdrop: 'acrylic',
       tintColor: '#141418',
       tintOpacity: 48,
       textColor: '#F8FAFC',
@@ -285,11 +289,10 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'frost-light',
-    name: '晨雾霜白亚克力',
-    description: '亚克力 · 浅色磨砂 · 玫粉',
+    name: '晨雾霜白玫粉',
+    description: '半透明 · 58%透明度 · 72%模糊度',
     theme: {
       ...DEFAULT_THEME,
-      backdrop: 'acrylic',
       tintColor: '#F5F7FA',
       tintOpacity: 58,
       textColor: '#1E293B',
@@ -304,10 +307,9 @@ export const THEME_PRESETS: ThemePreset[] = [
   {
     id: 'amber-sunset',
     name: '落日琥珀暖阳',
-    description: '半透明 · 24% 模糊 · 琥珀金',
+    description: '半透明 · 32%透明度 · 24%模糊度',
     theme: {
       ...DEFAULT_THEME,
-      backdrop: 'transparent',
       tintColor: '#1c1512',
       tintOpacity: 32,
       textColor: '#FFFBEB',
@@ -321,11 +323,10 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'nebula-violet',
-    name: '星云紫境亚克力',
-    description: '亚克力 · 深紫磨砂 · 薰衣草',
+    name: '星云紫境微光',
+    description: '半透明 · 44%透明度 · 62%模糊度',
     theme: {
       ...DEFAULT_THEME,
-      backdrop: 'acrylic',
       tintColor: '#1a1026',
       tintOpacity: 44,
       textColor: '#F5F3FF',
@@ -339,11 +340,10 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: 'ink-pine',
-    name: '松烟墨韵',
-    description: '半透明 · 18% 模糊 · 翠绿',
+    name: '松烟墨韵翠影',
+    description: '半透明 · 36%透明度 · 18%模糊度',
     theme: {
       ...DEFAULT_THEME,
-      backdrop: 'transparent',
       tintColor: '#0c1816',
       tintOpacity: 36,
       textColor: '#ECFDF5',
@@ -368,11 +368,6 @@ export const ACCENT_SWATCHES: { label: string; hex: string }[] = [
   { label: '极简白', hex: '#FFFFFF' },
 ];
 
-export function normalizeBackdrop(raw?: string): BackdropEffect {
-  if (raw === 'acrylic' || raw === 'mica') return 'acrylic';
-  return 'transparent';
-}
-
 export function resolveEffectiveTheme(
   globalTheme: WidgetThemeConfig,
   widget?: WidgetInstanceConfig | null,
@@ -384,14 +379,10 @@ export function resolveEffectiveTheme(
           ...globalTheme,
           ...widget.customTheme,
         };
-  const backdrop = normalizeBackdrop(merged.backdrop);
-  const fallbackBlur =
-    merged.blurIntensity ?? (backdrop === 'acrylic' ? 65 : 0);
   return {
     ...DEFAULT_THEME,
     ...merged,
-    backdrop,
-    blurIntensity: fallbackBlur,
+    blurIntensity: merged.blurIntensity ?? DEFAULT_THEME.blurIntensity,
     dateFontSize: merged.dateFontSize || DEFAULT_THEME.dateFontSize,
     taskFontSize: merged.taskFontSize || DEFAULT_THEME.taskFontSize,
     defaultTaskColor:

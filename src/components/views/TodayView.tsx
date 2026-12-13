@@ -11,7 +11,6 @@ import {
 import {
   VikunjaProject,
   VikunjaTask,
-  normalizeHexColor,
   parseVikunjaDate,
 } from '../../types/vikunja';
 import { WidgetThemeConfig } from '../../types/widget';
@@ -23,6 +22,7 @@ import {
 } from '../../utils/calendarGrid';
 
 interface TodayViewProps {
+  anchorDate: Date;
   tasks: VikunjaTask[];
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
@@ -33,6 +33,7 @@ interface TodayViewProps {
 }
 
 export const TodayView: React.FC<TodayViewProps> = ({
+  anchorDate,
   tasks,
   projects,
   projectColors,
@@ -44,9 +45,12 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const [overdueCollapsed, setOverdueCollapsed] = useState(false);
   const [doneCollapsed, setDoneCollapsed] = useState(true);
 
+  const isViewingToday = dayjs(anchorDate).isSame(dayjs(), 'day');
+
   const { overdueTasks, todayTasks, doneTodayTasks } = useMemo(() => {
-    const todayStart = dayjs().startOf('day');
-    const todayEnd = dayjs().endOf('day');
+    const targetStart = dayjs(anchorDate).startOf('day');
+    const targetEnd = dayjs(anchorDate).endOf('day');
+    const viewingRealToday = targetStart.isSame(dayjs(), 'day');
 
     const overdue: { task: VikunjaTask; days: number }[] = [];
     const today: VikunjaTask[] = [];
@@ -58,28 +62,32 @@ export const TodayView: React.FC<TodayViewProps> = ({
       const end = parseVikunjaDate(task.end_date);
       const doneAt = parseVikunjaDate(task.done_at);
 
-      const isDueToday = due ? dayjs(due).isSame(todayStart, 'day') : false;
-      const isSpanCoveringToday =
+      const isDueTarget = due ? dayjs(due).isSame(targetStart, 'day') : false;
+      const isSpanCoveringTarget =
         start &&
         end &&
-        !dayjs(start).startOf('day').isAfter(todayStart, 'day') &&
-        !dayjs(end).startOf('day').isBefore(todayStart, 'day');
+        !dayjs(start).startOf('day').isAfter(targetStart, 'day') &&
+        !dayjs(end).startOf('day').isBefore(targetStart, 'day');
 
       if (task.done) {
         if (
-          isDueToday ||
-          isSpanCoveringToday ||
-          (doneAt && dayjs(doneAt).isSame(todayStart, 'day'))
+          isDueTarget ||
+          isSpanCoveringTarget ||
+          (doneAt && dayjs(doneAt).isSame(targetStart, 'day'))
         ) {
           done.push(task);
         }
         continue;
       }
 
-      if (due && dayjs(due).isBefore(todayStart, 'day')) {
-        const days = Math.max(1, todayStart.diff(dayjs(due).startOf('day'), 'day'));
-        overdue.push({ task, days });
-      } else if (isDueToday || isSpanCoveringToday || (due && !dayjs(due).isAfter(todayEnd))) {
+      if (viewingRealToday) {
+        if (due && dayjs(due).isBefore(targetStart, 'day')) {
+          const days = Math.max(1, targetStart.diff(dayjs(due).startOf('day'), 'day'));
+          overdue.push({ task, days });
+        } else if (isDueTarget || isSpanCoveringTarget || (due && !dayjs(due).isAfter(targetEnd))) {
+          today.push(task);
+        }
+      } else if (isDueTarget || isSpanCoveringTarget) {
         today.push(task);
       }
     }
@@ -93,7 +101,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
     });
 
     return { overdueTasks: overdue, todayTasks: today, doneTodayTasks: done };
-  }, [tasks]);
+  }, [tasks, anchorDate]);
 
   const projectMap = useMemo(() => {
     const m = new Map<number, VikunjaProject>();
@@ -161,9 +169,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
                     className="h-1.5 w-1.5 rounded-full"
                     style={{
                       backgroundColor:
-                        resolveProjectColor(proj, projectColors) ||
-                        normalizeHexColor(proj.hex_color) ||
-                        'var(--widget-accent)',
+                        resolveProjectColor(
+                          proj,
+                          projectColors,
+                          theme.defaultTaskColor || theme.accentColor,
+                        ) || 'var(--widget-accent)',
                     }}
                   />
                   {proj.title}
@@ -198,7 +208,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   };
 
   return (
-    <div className="widget-scroll mt-2 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
+    <div className="widget-scroll-hairline mt-2 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
       <div className="flex items-center justify-between px-0.5 text-[11px] opacity-80">
         <span>未完成待办：{overdueTasks.length + todayTasks.length} 项</span>
       </div>
@@ -227,24 +237,24 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </div>
       )}
 
-      {/* 2. 今日日程 */}
+      {/* 2. 今日日程 / 待办 */}
       <div className="space-y-1">
         <div className="px-0.5 text-[11px] font-medium opacity-90">
-          今日日程 ({todayTasks.length})
+          {isViewingToday ? '今日日程' : '待办'} ({todayTasks.length})
         </div>
         {todayTasks.length === 0 ? (
           <div
             className="rounded-md px-3 py-4 text-center text-[11px] opacity-65"
             style={{ border: '1px dashed var(--widget-grid-border)' }}
           >
-            今日暂无待办事项
+            {isViewingToday ? '今日暂无待办事项' : '当日暂无待办事项'}
           </div>
         ) : (
           <div className="space-y-1">{todayTasks.map((t) => renderTaskRow(t))}</div>
         )}
       </div>
 
-      {/* 3. 今日已完成 */}
+      {/* 3. 今日已完成 / 已完成 */}
       {doneTodayTasks.length > 0 && (
         <div className="space-y-1">
           <button
@@ -257,7 +267,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
             ) : (
               <ChevronDown className="h-3.5 w-3.5" />
             )}
-            <span>今日已完成 ({doneTodayTasks.length})</span>
+            <span>{isViewingToday ? '今日已完成' : '已完成'} ({doneTodayTasks.length})</span>
           </button>
           {!doneCollapsed && (
             <div className="space-y-1 opacity-75">

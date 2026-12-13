@@ -20,6 +20,8 @@ export interface WidgetThemeConfig {
   workBadgeColor: string;
   taskTextOpacity: number;
   taskTextColor: string;
+  calendarFontFamily?: string;
+  taskFontFamily?: string;
 }
 
 export interface WindowBounds {
@@ -71,6 +73,49 @@ export const DEFAULT_WEATHER_CONFIG: WeatherConfig = {
 };
 
 export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
+export type WeekStartDay = 'monday' | 'sunday';
+export type ReminderDeliveryMode = 'floating_popup' | 'system' | 'both';
+export type ReminderPopupPosition = 'bottom_right' | 'top_right' | 'center';
+
+export interface NotificationConfig {
+  enabled: boolean;
+  deliveryMode: ReminderDeliveryMode;
+  popupPosition: ReminderPopupPosition;
+  autoDismissSec: number;
+  showDismissProgressBar?: boolean;
+  soundEnabled: boolean;
+  notifyOnDueWithoutReminder: boolean;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  defaultSnoozeMinutes: number;
+}
+
+export const DEFAULT_NOTIFICATION_CONFIG: NotificationConfig = {
+  enabled: true,
+  deliveryMode: 'floating_popup',
+  popupPosition: 'bottom_right',
+  autoDismissSec: 0,
+  showDismissProgressBar: true,
+  soundEnabled: true,
+  notifyOnDueWithoutReminder: false,
+  quietHoursEnabled: false,
+  quietHoursStart: '23:00',
+  quietHoursEnd: '08:00',
+  defaultSnoozeMinutes: 10,
+};
+
+export interface ReminderAlertPayload {
+  alertKey: string;
+  taskId: number;
+  title: string;
+  projectId: number;
+  projectTitle: string;
+  dueText: string;
+  triggerLabel: string;
+  isTest: boolean;
+  firedAt: number;
+}
 
 export interface DockStatePayload {
   widgetId: string;
@@ -82,6 +127,7 @@ export interface GeneralConfig {
   edgeHideEnabled: boolean;
   edgePeekWidth: number;
   edgeHideDelayMs: number;
+  edgeHideOnOutsideClick?: boolean;
   magneticSnapEnabled: boolean;
   magneticSnapThreshold: number;
   magneticSnapGap: number;
@@ -89,12 +135,15 @@ export interface GeneralConfig {
   defaultPriority: number;
   createTriggerMode: 'click_selected' | 'double_click';
   quickAddOpenDetails?: boolean;
+  weekStartDay?: WeekStartDay;
+  autoCheckUpdates?: boolean;
 }
 
 export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   edgeHideEnabled: true,
   edgePeekWidth: 6,
   edgeHideDelayMs: 320,
+  edgeHideOnOutsideClick: true,
   magneticSnapEnabled: true,
   magneticSnapThreshold: 14,
   magneticSnapGap: 6,
@@ -102,7 +151,21 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   defaultPriority: 0,
   createTriggerMode: 'click_selected',
   quickAddOpenDetails: false,
+  weekStartDay: 'monday',
+  autoCheckUpdates: true,
 };
+
+export function getWidgetDisplayLabel(
+  target: WidgetInstanceConfig,
+  allWidgets: WidgetInstanceConfig[],
+): string {
+  const modeLabel =
+    target.viewMode === 'month' ? '月视图' : target.viewMode === 'week' ? '周视图' : '今日视图';
+  const sameMode = allWidgets.filter((w) => w.viewMode === target.viewMode);
+  if (sameMode.length <= 1) return modeLabel;
+  const idx = sameMode.findIndex((w) => w.id === target.id);
+  return `${modeLabel} #${idx + 1}`;
+}
 
 export interface PersistedLayoutState {
   globalTheme: WidgetThemeConfig;
@@ -114,6 +177,7 @@ export interface PersistedLayoutState {
   editorTitleWrap?: boolean;
   weatherConfig?: WeatherConfig;
   generalConfig?: GeneralConfig;
+  notificationConfig?: NotificationConfig;
   projectColors?: Record<string, string>;
 }
 
@@ -135,6 +199,8 @@ export const DEFAULT_THEME: WidgetThemeConfig = {
   workBadgeColor: '#FCD34D',
   taskTextOpacity: 100,
   taskTextColor: '',
+  calendarFontFamily: '',
+  taskFontFamily: '',
 };
 
 export interface ThemePreset {

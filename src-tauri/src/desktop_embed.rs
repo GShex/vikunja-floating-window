@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -12,32 +12,36 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARA
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTONULL,
+    EnumFontFamiliesExW, GetDC, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+    DEFAULT_CHARSET, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+    MONITOR_DEFAULTTOPRIMARY, TEXTMETRICW,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::GetCurrentProcessId;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 #[cfg(target_os = "windows")]
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
+};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, EnumWindows, FindWindowExW,
+    FindWindowW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetParent,
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GWL_EXSTYLE, GWL_STYLE,
-    GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
-    SC_SIZE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY,
-    WM_SIZING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
-    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, GA_ROOT, GA_ROOTOWNER,
+    GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, SC_MAXIMIZE,
+    SC_MINIMIZE, SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING,
+    WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM,
+    WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
+    WMSZ_TOPRIGHT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -62,6 +66,7 @@ pub struct NativeInteractionConfig {
     pub edge_hide_enabled: bool,
     pub edge_peek_px: i32,
     pub edge_hide_delay_ms: u64,
+    pub edge_hide_on_outside_click: bool,
     pub magnetic_snap_enabled: bool,
     pub magnetic_snap_threshold_px: i32,
     pub magnetic_snap_gap_px: i32,
@@ -73,6 +78,7 @@ impl Default for NativeInteractionConfig {
             edge_hide_enabled: true,
             edge_peek_px: 6,
             edge_hide_delay_ms: 320,
+            edge_hide_on_outside_click: true,
             magnetic_snap_enabled: true,
             magnetic_snap_threshold_px: 14,
             magnetic_snap_gap_px: 6,
@@ -89,6 +95,8 @@ pub struct EmbedState {
     pub allow_hide: bool,
     pub subclassed: bool,
     pub is_moving_sizing: bool,
+    pub is_moving_group: bool,
+    pub last_group_sync_xy: Option<(i32, i32)>,
     pub popup_open: bool,
     pub docked_edge: Option<DockEdge>,
     pub dock_collapsed: bool,
@@ -97,6 +105,8 @@ pub struct EmbedState {
     pub drag_anchor: Option<(i32, i32, i32, i32, i32, i32)>,
     /// 绑定组整体拖动时，同组其他窗口相对当前窗口的偏移与尺寸：(hwnd_key, off_x, off_y, width, height)
     pub group_drag_siblings: Vec<(isize, i32, i32, i32, i32)>,
+    pub min_logical_width: f64,
+    pub min_logical_height: f64,
     pub last_hover_ms: u64,
 }
 
@@ -182,6 +192,17 @@ pub fn set_widget_edge_hide_only(widget_id: &str, enabled: bool) {
         for st in map.values_mut() {
             if st.widget_id == widget_id {
                 st.widget_edge_hide = enabled;
+            }
+        }
+    }
+}
+
+pub fn set_widget_min_size(widget_id: &str, min_w: f64, min_h: f64) {
+    if let Ok(mut map) = state_map().lock() {
+        for st in map.values_mut() {
+            if st.widget_id == widget_id {
+                st.min_logical_width = min_w.max(180.0);
+                st.min_logical_height = min_h.max(180.0);
             }
         }
     }
@@ -529,6 +550,53 @@ pub fn find_shelldll_defview() -> Option<HWND> {
 }
 
 #[cfg(target_os = "windows")]
+unsafe fn move_group_siblings_atomic(
+    base_x: i32,
+    base_y: i32,
+    siblings: &[(isize, i32, i32, i32, i32)],
+) {
+    if siblings.is_empty() {
+        return;
+    }
+    if let Ok(mut hdwp) = BeginDeferWindowPos(siblings.len() as i32) {
+        let mut ok = true;
+        for &(sk, ox, oy, _, _) in siblings {
+            match DeferWindowPos(
+                hdwp,
+                HWND(sk as *mut c_void),
+                HWND::default(),
+                base_x + ox,
+                base_y + oy,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ) {
+                Ok(next) => hdwp = next,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            let _ = EndDeferWindowPos(hdwp);
+            return;
+        }
+    }
+    for &(sk, ox, oy, _, _) in siblings {
+        let _ = SetWindowPos(
+            HWND(sk as *mut c_void),
+            HWND::default(),
+            base_x + ox,
+            base_y + oy,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
 unsafe extern "system" fn desktop_subclass_proc(
     hwnd: HWND,
     u_msg: u32,
@@ -590,6 +658,8 @@ unsafe extern "system" fn desktop_subclass_proc(
                 }
                 if let Some(st) = map.get_mut(&key) {
                     st.is_moving_sizing = true;
+                    st.is_moving_group = false;
+                    st.last_group_sync_xy = None;
                     st.dock_collapsed = false;
                     st.dock_animating = false;
                     st.drag_anchor = if has_pt && has_rect {
@@ -597,36 +667,65 @@ unsafe extern "system" fn desktop_subclass_proc(
                     } else {
                         None
                     };
-                    st.group_drag_siblings = sibling_offsets;
+                    st.group_drag_siblings = sibling_offsets.clone();
                 }
+            }
+            crate::vibrancy::set_drag_mode_on_main_thread(key, true);
+            for &(sk, _, _, _, _) in &sibling_offsets {
+                crate::vibrancy::set_drag_mode_on_main_thread(sk, true);
             }
         }
         WM_EXITSIZEMOVE => {
-            let affected_wids: Vec<String> = if let Ok(mut map) = state_map().lock() {
-                let mut ids = Vec::new();
-                let sib_keys: Vec<isize> = map
-                    .get(&key)
-                    .map(|st| st.group_drag_siblings.iter().map(|s| s.0).collect())
-                    .unwrap_or_default();
+            let mut final_sync: Option<(i32, i32, Vec<(isize, i32, i32, i32, i32)>)> = None;
+            let (affected_wids, released_sibs): (Vec<String>, Vec<isize>) =
+                if let Ok(mut map) = state_map().lock() {
+                    let mut ids = Vec::new();
+                    let sib_keys: Vec<isize> = map
+                        .get(&key)
+                        .map(|st| st.group_drag_siblings.iter().map(|s| s.0).collect())
+                        .unwrap_or_default();
 
-                if let Some(st) = map.get_mut(&key) {
-                    st.is_moving_sizing = false;
-                    st.drag_anchor = None;
-                    st.group_drag_siblings.clear();
-                    st.last_hover_ms = now_ms();
-                    ids.push(st.widget_id.clone());
-                }
-                for sk in sib_keys {
-                    if let Some(sst) = map.get_mut(&sk) {
-                        sst.is_moving_sizing = false;
-                        sst.last_hover_ms = now_ms();
-                        ids.push(sst.widget_id.clone());
+                    if let Some(st) = map.get_mut(&key) {
+                        if st.is_moving_group && !st.group_drag_siblings.is_empty() {
+                            let mut final_r = RECT::default();
+                            if GetWindowRect(hwnd, &mut final_r).is_ok() {
+                                final_sync = Some((
+                                    final_r.left,
+                                    final_r.top,
+                                    st.group_drag_siblings.clone(),
+                                ));
+                            }
+                        }
+                        st.is_moving_sizing = false;
+                        st.is_moving_group = false;
+                        st.last_group_sync_xy = None;
+                        st.drag_anchor = None;
+                        st.group_drag_siblings.clear();
+                        st.last_hover_ms = now_ms();
+                        ids.push(st.widget_id.clone());
                     }
-                }
-                ids
-            } else {
-                vec![]
-            };
+                    for &sk in &sib_keys {
+                        if let Some(sst) = map.get_mut(&sk) {
+                            sst.is_moving_sizing = false;
+                            sst.is_moving_group = false;
+                            sst.last_group_sync_xy = None;
+                            sst.last_hover_ms = now_ms();
+                            ids.push(sst.widget_id.clone());
+                        }
+                    }
+                    (ids, sib_keys)
+                } else {
+                    (vec![], vec![])
+                };
+
+            crate::vibrancy::set_drag_mode_on_main_thread(key, false);
+            for sk in released_sibs {
+                crate::vibrancy::set_drag_mode_on_main_thread(sk, false);
+            }
+
+            if let Some((fx, fy, sibs)) = final_sync {
+                move_group_siblings_atomic(fx, fy, &sibs);
+            }
 
             if !affected_wids.is_empty() {
                 if let Some(app) = APP_HANDLE_CELL.get().cloned() {
@@ -658,6 +757,7 @@ unsafe extern "system" fn desktop_subclass_proc(
                                     rect.bottom,
                                 ));
                             }
+                            st.is_moving_group = !st.group_drag_siblings.is_empty();
                             (
                                 st.drag_anchor,
                                 st.widget_edge_hide,
@@ -779,19 +879,6 @@ unsafe extern "system" fn desktop_subclass_proc(
                     }
                 }
 
-                // 绑定组内其他视图同步跟随移动
-                for &(sk, ox, oy, _, _) in &siblings {
-                    let _ = SetWindowPos(
-                        HWND(sk as *mut c_void),
-                        HWND::default(),
-                        rect.left + ox,
-                        rect.top + oy,
-                        0,
-                        0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
-
                 if applied_raw {
                     return LRESULT(1);
                 }
@@ -800,17 +887,47 @@ unsafe extern "system" fn desktop_subclass_proc(
         WM_SIZING => {
             if l_param.0 != 0 {
                 let cfg = get_native_interaction_config();
+                let rect = &mut *(l_param.0 as *mut RECT);
+                let edge_flag = w_param.0 as u32;
+                let resize_left = matches!(
+                    edge_flag,
+                    WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT
+                );
+                let resize_right = matches!(
+                    edge_flag,
+                    WMSZ_RIGHT | WMSZ_TOPRIGHT | WMSZ_BOTTOMRIGHT
+                );
+                let resize_top = matches!(
+                    edge_flag,
+                    WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT
+                );
+                let resize_bottom = matches!(
+                    edge_flag,
+                    WMSZ_BOTTOM | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT
+                );
+
+                let (min_logical_w, min_logical_h) = state_map()
+                    .lock()
+                    .ok()
+                    .and_then(|map| {
+                        map.get(&key)
+                            .map(|st| (st.min_logical_width, st.min_logical_height))
+                    })
+                    .unwrap_or((260.0, 320.0));
+                let scale = window_dpi_scale(hwnd);
+                let min_w = (min_logical_w * scale as f64).round() as i32;
+                let min_h = (min_logical_h * scale as f64).round() as i32;
+
                 if cfg.magnetic_snap_enabled {
-                    let rect = &mut *(l_param.0 as *mut RECT);
-                    let edge_flag = w_param.0 as u32;
                     let mut pt = POINT::default();
                     let has_pt = GetCursorPos(&mut pt).is_ok();
 
-                    let (anchor_opt, snap_group_id) = state_map()
+                    let anchor_opt = state_map()
                         .lock()
                         .ok()
                         .and_then(|mut map| {
                             map.get_mut(&key).map(|st| {
+                                st.is_moving_group = false;
                                 if st.drag_anchor.is_none() && has_pt {
                                     st.drag_anchor = Some((
                                         pt.x,
@@ -821,31 +938,10 @@ unsafe extern "system" fn desktop_subclass_proc(
                                         rect.bottom,
                                     ));
                                 }
-                                (st.drag_anchor, st.snap_group_id.clone())
+                                st.drag_anchor
                             })
                         })
-                        .unwrap_or((None, None));
-
-                    let resize_left = matches!(
-                        edge_flag,
-                        WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT
-                    );
-                    let resize_right = matches!(
-                        edge_flag,
-                        WMSZ_RIGHT | WMSZ_TOPRIGHT | WMSZ_BOTTOMRIGHT
-                    );
-                    let resize_top = matches!(
-                        edge_flag,
-                        WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT
-                    );
-                    let resize_bottom = matches!(
-                        edge_flag,
-                        WMSZ_BOTTOM | WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT
-                    );
-
-                    let scale = window_dpi_scale(hwnd);
-                    let min_w = (260.0 * scale).round() as i32;
-                    let min_h = (320.0 * scale).round() as i32;
+                        .flatten();
 
                     if let (Some((scx, scy, sl, st_top, sr, sb)), true) = (anchor_opt, has_pt) {
                         let dx = pt.x - scx;
@@ -870,7 +966,8 @@ unsafe extern "system" fn desktop_subclass_proc(
                         .round()
                         .max(4.0) as i32;
                     let gap_px = ((cfg.magnetic_snap_gap_px as f32) * scale).round() as i32;
-                    let others = collect_other_widget_rects(hwnd, snap_group_id.as_deref());
+                    // 缩放调整大小时允许与同组绑定视图对齐（如等高、等宽）
+                    let others = collect_other_widget_rects(hwnd, None);
 
                     let mut snap_l: Option<i32> = None;
                     let mut snap_r: Option<i32> = None;
@@ -909,8 +1006,54 @@ unsafe extern "system" fn desktop_subclass_proc(
                         rect.bottom = (rect.bottom + db).max(rect.top + min_h);
                     }
                     return LRESULT(1);
+                } else {
+                    let mut clamped = false;
+                    if rect.right - rect.left < min_w {
+                        clamped = true;
+                        if resize_left && !resize_right {
+                            rect.left = rect.right - min_w;
+                        } else {
+                            rect.right = rect.left + min_w;
+                        }
+                    }
+                    if rect.bottom - rect.top < min_h {
+                        clamped = true;
+                        if resize_top && !resize_bottom {
+                            rect.top = rect.bottom - min_h;
+                        } else {
+                            rect.bottom = rect.top + min_h;
+                        }
+                    }
+                    if clamped {
+                        return LRESULT(1);
+                    }
                 }
             }
+        }
+        WM_WINDOWPOSCHANGED => {
+            let res = DefSubclassProc(hwnd, u_msg, w_param, l_param);
+            if l_param.0 != 0 {
+                let wp = &*(l_param.0 as *const WINDOWPOS);
+                if (wp.flags & SWP_NOMOVE).0 == 0 {
+                    let sync_payload = state_map().lock().ok().and_then(|mut map| {
+                        let st = map.get_mut(&key)?;
+                        if st.is_moving_sizing
+                            && st.is_moving_group
+                            && !st.group_drag_siblings.is_empty()
+                            && st.last_group_sync_xy != Some((wp.x, wp.y))
+                        {
+                            st.last_group_sync_xy = Some((wp.x, wp.y));
+                            Some(st.group_drag_siblings.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(siblings) = sync_payload {
+                        move_group_siblings_atomic(wp.x, wp.y, &siblings);
+                    }
+                }
+            }
+            return res;
         }
         WM_WINDOWPOSCHANGING => {
             if l_param.0 != 0 {
@@ -989,13 +1132,7 @@ pub fn attach_to_desktop_on_main_thread(
             &border_none as *const _ as *const c_void,
             std::mem::size_of::<u32>() as u32,
         );
-        let corner_pref = DWMWCP_DONOTROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner_pref as *const _ as *const c_void,
-            std::mem::size_of_val(&corner_pref) as u32,
-        );
+        crate::vibrancy::sync_corner_preference_on_main_thread(key);
         let disable_transitions = BOOL(1);
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -1016,6 +1153,8 @@ pub fn attach_to_desktop_on_main_thread(
                 allow_hide: false,
                 subclassed: false,
                 is_moving_sizing: false,
+                is_moving_group: false,
+                last_group_sync_xy: None,
                 popup_open: false,
                 docked_edge: None,
                 dock_collapsed: false,
@@ -1023,6 +1162,8 @@ pub fn attach_to_desktop_on_main_thread(
                 expanded_rect: None,
                 drag_anchor: None,
                 group_drag_siblings: Vec::new(),
+                min_logical_width: 260.0,
+                min_logical_height: 320.0,
                 last_hover_ms: now_ms(),
             });
             entry.widget_id = widget_id;
@@ -1208,6 +1349,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
         if !restore_move.is_empty() {
             let _ = window.run_on_main_thread(move || unsafe {
                 for (mk, lx, ty) in restore_move {
+                    crate::vibrancy::set_dock_collapsed_on_main_thread(mk, false);
                     let _ = SetWindowPos(
                         HWND(mk as *mut c_void),
                         HWND::default(),
@@ -1361,26 +1503,184 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
 pub fn evaluate_window_edge_dock(_app: &AppHandle, _widget_id: &str) {}
 
 #[cfg(target_os = "windows")]
+unsafe extern "system" fn enum_font_families_proc(
+    lpelfe: *const LOGFONTW,
+    _lpntme: *const TEXTMETRICW,
+    _font_type: u32,
+    lparam: LPARAM,
+) -> i32 {
+    if lpelfe.is_null() || lparam.0 == 0 {
+        return 1;
+    }
+    let lf = &*lpelfe;
+    let len = lf
+        .lfFaceName
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(lf.lfFaceName.len());
+    if len > 0 {
+        let name = String::from_utf16_lossy(&lf.lfFaceName[..len]);
+        let trimmed = name.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('@') {
+            let set = &mut *(lparam.0 as *mut BTreeSet<String>);
+            set.insert(trimmed.to_string());
+        }
+    }
+    1
+}
+
+/// 枚举当前 Windows 系统已安装的可用字体家族名称
+#[cfg(target_os = "windows")]
+pub fn enumerate_system_fonts() -> Vec<String> {
+    let mut set = BTreeSet::new();
+    unsafe {
+        let hdc = GetDC(HWND::default());
+        if !hdc.0.is_null() {
+            let mut lf = LOGFONTW::default();
+            lf.lfCharSet = DEFAULT_CHARSET;
+            EnumFontFamiliesExW(
+                hdc,
+                &lf,
+                Some(enum_font_families_proc),
+                LPARAM(&mut set as *mut BTreeSet<String> as isize),
+                0,
+            );
+            ReleaseDC(HWND::default(), hdc);
+        }
+    }
+    set.into_iter().collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn enumerate_system_fonts() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn is_hwnd_owned_by_pid(hwnd: HWND, our_pid: u32) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == our_pid {
+        return true;
+    }
+
+    let root = GetAncestor(hwnd, GA_ROOT);
+    if !root.0.is_null() {
+        let mut root_pid: u32 = 0;
+        GetWindowThreadProcessId(root, Some(&mut root_pid));
+        if root_pid == our_pid {
+            return true;
+        }
+    }
+
+    let root_owner = GetAncestor(hwnd, GA_ROOTOWNER);
+    if !root_owner.0.is_null() {
+        let mut ro_pid: u32 = 0;
+        GetWindowThreadProcessId(root_owner, Some(&mut ro_pid));
+        if ro_pid == our_pid {
+            return true;
+        }
+    }
+
+    let mut cur = hwnd;
+    for _ in 0..8 {
+        match GetParent(cur) {
+            Ok(parent) if !parent.0.is_null() && parent != cur => {
+                let mut ppid: u32 = 0;
+                GetWindowThreadProcessId(parent, Some(&mut ppid));
+                if ppid == our_pid {
+                    return true;
+                }
+                cur = parent;
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn is_point_in_our_process(pt: POINT, our_pid: u32) -> bool {
+    let hit = WindowFromPoint(pt);
+    !hit.0.is_null() && is_hwnd_owned_by_pid(hit, our_pid)
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn is_hwnd_desktop_shell(hwnd: HWND) -> bool {
+    let mut class_buf = [0u16; 64];
+    let len = GetClassNameW(hwnd, &mut class_buf);
+    if len <= 0 {
+        return false;
+    }
+    let name = String::from_utf16_lossy(&class_buf[..len as usize]);
+    matches!(
+        name.as_str(),
+        "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32"
+    )
+}
+
+#[cfg(target_os = "windows")]
 unsafe fn is_point_over_desktop_or_self(pt: POINT, our_pid: u32) -> bool {
     let hit = WindowFromPoint(pt);
     if hit.0.is_null() {
         return true;
     }
-    let mut hit_pid: u32 = 0;
-    GetWindowThreadProcessId(hit, Some(&mut hit_pid));
-    if hit_pid == our_pid {
+    if is_hwnd_owned_by_pid(hit, our_pid) {
         return true;
     }
-    let mut class_buf = [0u16; 64];
-    let len = GetClassNameW(hit, &mut class_buf);
-    if len > 0 {
-        let name = String::from_utf16_lossy(&class_buf[..len as usize]);
-        return matches!(
-            name.as_str(),
-            "Progman" | "WorkerW" | "SHELLDLL_DefView" | "SysListView32"
-        );
+    if is_hwnd_desktop_shell(hit) {
+        return true;
+    }
+    let root = GetAncestor(hit, GA_ROOT);
+    if !root.0.is_null() && is_hwnd_desktop_shell(root) {
+        return true;
     }
     false
+}
+
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn is_trigger_point_accessible(
+    pt: POINT,
+    edge: DockEdge,
+    mon: RECT,
+    peek_phys: i32,
+    g_top: i32,
+    g_bottom: i32,
+    g_left: i32,
+    g_right: i32,
+    our_pid: u32,
+) -> bool {
+    if is_point_over_desktop_or_self(pt, our_pid) {
+        return true;
+    }
+    // 鼠标快速甩到最外边界时，若命中 1px 系统边缘热区代理窗口，额外向露出边条中心探测一次
+    let inward = (peek_phys / 2).max(2);
+    let probe = match edge {
+        DockEdge::Left if pt.x <= mon.left + 2 => Some(POINT {
+            x: mon.left + inward,
+            y: pt.y.clamp(g_top + 2, (g_bottom - 2).max(g_top + 2)),
+        }),
+        DockEdge::Right if pt.x >= mon.right - 3 => Some(POINT {
+            x: mon.right - 1 - inward,
+            y: pt.y.clamp(g_top + 2, (g_bottom - 2).max(g_top + 2)),
+        }),
+        DockEdge::Top if pt.y <= mon.top + 2 => Some(POINT {
+            x: pt.x.clamp(g_left + 2, (g_right - 2).max(g_left + 2)),
+            y: mon.top + inward,
+        }),
+        DockEdge::Bottom if pt.y >= mon.bottom - 3 => Some(POINT {
+            x: pt.x.clamp(g_left + 2, (g_right - 2).max(g_left + 2)),
+            y: mon.bottom - 1 - inward,
+        }),
+        _ => None,
+    };
+    probe
+        .map(|p| is_point_over_desktop_or_self(p, our_pid))
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "windows")]
@@ -1420,6 +1720,18 @@ async fn animate_group_positions(
         .iter()
         .find_map(|it| app.get_webview_window(&it.widget_id));
 
+    let pre_keys: Vec<isize> = items.iter().map(|it| it.key).collect();
+    if let Some(ref win) = host_win {
+        let _ = win.run_on_main_thread(move || {
+            for k in pre_keys {
+                if !to_collapsed {
+                    crate::vibrancy::set_dock_collapsed_on_main_thread(k, false);
+                }
+                crate::vibrancy::set_drag_mode_on_main_thread(k, true);
+            }
+        });
+    }
+
     const STEPS: i32 = 16;
     for step in 1..=STEPS {
         let t = step as f32 / STEPS as f32;
@@ -1451,6 +1763,18 @@ async fn animate_group_positions(
             });
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let post_keys: Vec<isize> = items.iter().map(|it| it.key).collect();
+    if let Some(ref win) = host_win {
+        let _ = win.run_on_main_thread(move || {
+            for k in post_keys {
+                crate::vibrancy::set_drag_mode_on_main_thread(k, false);
+                if to_collapsed {
+                    crate::vibrancy::set_dock_collapsed_on_main_thread(k, true);
+                }
+            }
+        });
     }
 
     let ts = now_ms();
@@ -1490,9 +1814,29 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
     let _ = APP_HANDLE_CELL.set(app.clone());
     tauri::async_runtime::spawn(async move {
         let our_pid = unsafe { GetCurrentProcessId() };
+        let mut prev_l_down = false;
+        let mut prev_r_down = false;
+        let mut mouse_primed = false;
         loop {
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
             let cfg = get_native_interaction_config();
+
+            let (l_raw, r_raw) = unsafe {
+                (
+                    GetAsyncKeyState(VK_LBUTTON.0 as i32),
+                    GetAsyncKeyState(VK_RBUTTON.0 as i32),
+                )
+            };
+            let l_down = (l_raw as u16 & 0x8000) != 0;
+            let r_down = (r_raw as u16 & 0x8000) != 0;
+            let l_pressed = mouse_primed && (l_raw as u16 & 0x0001) != 0;
+            let r_pressed = mouse_primed && (r_raw as u16 & 0x0001) != 0;
+            let rising_click =
+                mouse_primed && ((l_down && !prev_l_down) || (r_down && !prev_r_down));
+            let latched_click = l_pressed || r_pressed;
+            prev_l_down = l_down;
+            prev_r_down = r_down;
+            mouse_primed = true;
 
             let snapshots: Vec<(isize, EmbedState)> = match state_map().lock() {
                 Ok(m) => m.iter().map(|(&k, v)| (k, v.clone())).collect(),
@@ -1601,26 +1945,26 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
 
                     let in_trigger = match edge {
                         DockEdge::Left => {
-                            pt.x >= mon.left
+                            pt.x >= mon.left - 2
                                 && pt.x <= mon.left + peek_phys + trigger_pad
                                 && pt.y >= g_top - trigger_pad
                                 && pt.y <= g_bottom + trigger_pad
                         }
                         DockEdge::Right => {
                             pt.x >= mon.right - peek_phys - trigger_pad
-                                && pt.x <= mon.right
+                                && pt.x <= mon.right + 2
                                 && pt.y >= g_top - trigger_pad
                                 && pt.y <= g_bottom + trigger_pad
                         }
                         DockEdge::Top => {
-                            pt.y >= mon.top
+                            pt.y >= mon.top - 2
                                 && pt.y <= mon.top + peek_phys + trigger_pad
                                 && pt.x >= g_left - trigger_pad
                                 && pt.x <= g_right + trigger_pad
                         }
                         DockEdge::Bottom => {
                             pt.y >= mon.bottom - peek_phys - trigger_pad
-                                && pt.y <= mon.bottom
+                                && pt.y <= mon.bottom + 2
                                 && pt.x >= g_left - trigger_pad
                                 && pt.x <= g_right + trigger_pad
                         }
@@ -1628,7 +1972,13 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
 
                     let any_pinned = active.iter().any(|(_, st, _, _, _)| st.pinned);
                     let hover_ok = in_trigger
-                        && (!any_pinned || unsafe { is_point_over_desktop_or_self(pt, our_pid) });
+                        && (!any_pinned
+                            || unsafe {
+                                is_trigger_point_accessible(
+                                    pt, edge, mon, peek_phys, g_top, g_bottom, g_left, g_right,
+                                    our_pid,
+                                )
+                            });
 
                     if hover_ok {
                         let anim_items: Vec<GroupAnimItem> = active
@@ -1681,6 +2031,11 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                         .max()
                         .unwrap_or(0);
 
+                    let elapsed_outside = now.saturating_sub(latest_hover);
+                    let outside_click_retract = cfg.edge_hide_on_outside_click
+                        && (rising_click || (latched_click && elapsed_outside >= 80))
+                        && unsafe { !is_point_in_our_process(pt, our_pid) };
+
                     if inside || any_popup {
                         if let Ok(mut map) = state_map().lock() {
                             for (k, _, cur, _, _) in &active {
@@ -1691,7 +2046,7 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                                 }
                             }
                         }
-                    } else if now.saturating_sub(latest_hover) >= cfg.edge_hide_delay_ms {
+                    } else if elapsed_outside >= cfg.edge_hide_delay_ms || outside_click_retract {
                         let (dx, dy) = match edge {
                             DockEdge::Left => ((mon.left + peek_phys) - g_right, 0),
                             DockEdge::Right => ((mon.right - peek_phys) - g_left, 0),
@@ -1732,3 +2087,33 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
 
 #[cfg(not(target_os = "windows"))]
 pub fn start_edge_dock_daemon(_app: AppHandle) {}
+
+#[cfg(target_os = "windows")]
+pub fn get_primary_work_area_logical(scale_fallback: f64) -> Option<(f64, f64, f64, f64)> {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if hmon.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut info).as_bool() {
+            return None;
+        }
+        let sf = scale_fallback.max(1.0);
+        let work = info.rcWork;
+        let w = ((work.right - work.left) as f64) / sf;
+        let h = ((work.bottom - work.top) as f64) / sf;
+        if w <= 100.0 || h <= 100.0 {
+            return None;
+        }
+        Some((work.left as f64 / sf, work.top as f64 / sf, w, h))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_primary_work_area_logical(_scale_fallback: f64) -> Option<(f64, f64, f64, f64)> {
+    None
+}

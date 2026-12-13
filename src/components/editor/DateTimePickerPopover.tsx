@@ -33,12 +33,14 @@ const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'))
 
 interface MiniCalendarBodyProps {
   selectedDate: string;
+  compact?: boolean;
   onSelectDate: (dateKey: string) => void;
   onClear?: () => void;
 }
 
 const MiniCalendarBody: React.FC<MiniCalendarBodyProps> = ({
   selectedDate,
+  compact = false,
   onSelectDate,
   onClear,
 }) => {
@@ -84,7 +86,7 @@ const MiniCalendarBody: React.FC<MiniCalendarBodyProps> = ({
   return (
     <div>
       {/* 头部：年/月快速翻页 */}
-      <div className="mb-1.5 flex items-center justify-between text-[11px]">
+      <div className={`${compact ? 'mb-1' : 'mb-1.5'} flex items-center justify-between text-[11px]`}>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
@@ -149,7 +151,9 @@ const MiniCalendarBody: React.FC<MiniCalendarBodyProps> = ({
               key={c.dateKey}
               type="button"
               onClick={() => onSelectDate(c.dateKey)}
-              className={`relative flex h-9 flex-col items-center justify-center rounded-md text-[11px] leading-tight transition ${
+              className={`relative flex flex-col items-center justify-center rounded-md leading-tight transition ${
+                compact ? 'h-7 text-[10.5px]' : 'h-9 text-[11px]'
+              } ${
                 isSelected
                   ? 'accent-solid-btn font-bold'
                   : c.isToday
@@ -160,7 +164,7 @@ const MiniCalendarBody: React.FC<MiniCalendarBodyProps> = ({
               }`}
             >
               <span>{c.dayNum}</span>
-              <span className="max-w-full truncate px-0.5 text-[8.5px] opacity-75">
+              <span className={`max-w-full truncate px-0.5 opacity-75 ${compact ? 'text-[8px]' : 'text-[8.5px]'}`}>
                 {c.lunarText}
               </span>
               {c.badge && (
@@ -180,7 +184,7 @@ const MiniCalendarBody: React.FC<MiniCalendarBodyProps> = ({
       </div>
 
       {/* 快捷选择 */}
-      <div className="mt-2 flex items-center justify-between gap-1 border-t border-white/10 pt-1.5 text-[10px]">
+      <div className={`${compact ? 'mt-1.5 pt-1.5' : 'mt-2 pt-1.5'} flex items-center justify-between gap-1 border-t border-white/10 text-[10px]`}>
         <div className="flex gap-1">
           <button
             type="button"
@@ -238,8 +242,13 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
   const { refs, floatingStyles, context } = useFloating({
     open,
     onOpenChange: setOpen,
+    strategy: 'fixed',
     placement: 'bottom-start',
-    middleware: [offset(5), flip(), shift({ padding: 8 })],
+    middleware: [
+      offset(5),
+      flip({ padding: 8, fallbackStrategy: 'bestFit' }),
+      shift({ padding: 8, crossAxis: true }),
+    ],
     whileElementsMounted: autoUpdate,
   });
 
@@ -285,7 +294,7 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
             {...getFloatingProps()}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="widget-glass-popover z-[90] w-[264px] rounded-xl p-2.5 text-xs"
+            className="widget-glass-popover widget-scroll-hairline z-[90] max-h-[calc(100vh-16px)] w-[264px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl p-2.5 text-xs"
           >
             <MiniCalendarBody
               selectedDate={value}
@@ -327,8 +336,13 @@ export const TimePickerField: React.FC<TimePickerFieldProps> = ({
   const { refs, floatingStyles, context } = useFloating({
     open,
     onOpenChange: setOpen,
+    strategy: 'fixed',
     placement: 'bottom-end',
-    middleware: [offset(5), flip(), shift({ padding: 8 })],
+    middleware: [
+      offset(5),
+      flip({ padding: 8, fallbackStrategy: 'bestFit' }),
+      shift({ padding: 8, crossAxis: true }),
+    ],
     whileElementsMounted: autoUpdate,
   });
 
@@ -378,75 +392,77 @@ export const TimePickerField: React.FC<TimePickerFieldProps> = ({
             {...getFloatingProps()}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="widget-glass-popover z-[90] w-[228px] rounded-xl p-2.5 text-xs"
+            className="widget-glass-popover z-[90] flex max-h-[calc(100vh-16px)] w-[228px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl p-2.5 text-xs"
           >
-            <div className="mb-1.5 flex items-center justify-between border-b border-white/10 pb-1 text-[11px]">
+            <div className="mb-1.5 flex shrink-0 items-center justify-between border-b border-white/10 pb-1 text-[11px]">
               <span className="font-medium text-slate-200">选择时间点</span>
               <span className="font-mono accent-text">{value || '未指定'}</span>
             </div>
 
-            <div className="mb-2 flex flex-wrap gap-1">
-              {TIME_PRESETS.map((tp) => (
-                <button
-                  key={tp}
-                  type="button"
-                  onClick={() => {
-                    onChange(tp);
-                    setOpen(false);
-                  }}
-                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] transition ${
-                    value === tp
-                      ? 'accent-solid-btn font-semibold'
-                      : 'bg-white/10 text-slate-200 hover:bg-white/20'
-                  }`}
-                >
-                  {tp}
-                </button>
-              ))}
-            </div>
+            <div className="widget-scroll-hairline min-h-0 flex-1 overflow-y-auto">
+              <div className="mb-2 flex flex-wrap gap-1">
+                {TIME_PRESETS.map((tp) => (
+                  <button
+                    key={tp}
+                    type="button"
+                    onClick={() => {
+                      onChange(tp);
+                      setOpen(false);
+                    }}
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] transition ${
+                      value === tp
+                        ? 'accent-solid-btn font-semibold'
+                        : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                    }`}
+                  >
+                    {tp}
+                  </button>
+                ))}
+              </div>
 
-            <div className="grid grid-cols-2 gap-1.5 border-t border-white/10 pt-2">
-              <div>
-                <div className="mb-1 text-center text-[10px] text-slate-400">时</div>
-                <div className="widget-scroll max-h-36 space-y-0.5 overflow-y-auto pr-0.5">
-                  {HOURS.map((h) => (
-                    <button
-                      key={h}
-                      type="button"
-                      onClick={() => onChange(`${h}:${curMin}`)}
-                      className={`w-full rounded py-0.5 text-center font-mono text-[11px] ${
-                        curHour === h && value
-                          ? 'accent-solid-btn font-semibold'
-                          : 'text-slate-200 hover:bg-white/15'
-                      }`}
-                    >
-                      {h}
-                    </button>
-                  ))}
+              <div className="grid grid-cols-2 gap-1.5 border-t border-white/10 pt-2">
+                <div>
+                  <div className="mb-1 text-center text-[10px] text-slate-400">时</div>
+                  <div className="widget-scroll max-h-36 space-y-0.5 overflow-y-auto pr-0.5">
+                    {HOURS.map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        onClick={() => onChange(`${h}:${curMin}`)}
+                        className={`w-full rounded py-0.5 text-center font-mono text-[11px] ${
+                          curHour === h && value
+                            ? 'accent-solid-btn font-semibold'
+                            : 'text-slate-200 hover:bg-white/15'
+                        }`}
+                      >
+                        {h}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="mb-1 text-center text-[10px] text-slate-400">分</div>
+                  <div className="widget-scroll max-h-36 space-y-0.5 overflow-y-auto pr-0.5">
+                    {MINUTES.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => onChange(`${curHour}:${m}`)}
+                        className={`w-full rounded py-0.5 text-center font-mono text-[11px] ${
+                          curMin === m && value
+                            ? 'accent-solid-btn font-semibold'
+                            : 'text-slate-200 hover:bg-white/15'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="mb-1 text-center text-[10px] text-slate-400">分</div>
-                <div className="widget-scroll max-h-36 space-y-0.5 overflow-y-auto pr-0.5">
-                  {MINUTES.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => onChange(`${curHour}:${m}`)}
-                      className={`w-full rounded py-0.5 text-center font-mono text-[11px] ${
-                        curMin === m && value
-                          ? 'accent-solid-btn font-semibold'
-                          : 'text-slate-200 hover:bg-white/15'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
 
-            <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-1.5 text-[10.5px]">
+            <div className="mt-2 flex shrink-0 items-center justify-between border-t border-white/10 pt-1.5 text-[10.5px]">
               {allowClear ? (
                 <button
                   type="button"
@@ -501,8 +517,13 @@ export const DateTimePickerField: React.FC<DateTimePickerFieldProps> = ({
   const { refs, floatingStyles, context } = useFloating({
     open,
     onOpenChange: setOpen,
+    strategy: 'fixed',
     placement: 'bottom-start',
-    middleware: [offset(5), flip(), shift({ padding: 8 })],
+    middleware: [
+      offset(5),
+      flip({ padding: 8, fallbackStrategy: 'bestFit' }),
+      shift({ padding: 8, crossAxis: true }),
+    ],
     whileElementsMounted: autoUpdate,
   });
 
@@ -540,65 +561,67 @@ export const DateTimePickerField: React.FC<DateTimePickerFieldProps> = ({
             {...getFloatingProps()}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="widget-glass-popover z-[90] w-[278px] rounded-xl p-2.5 text-xs"
+            className="widget-glass-popover z-[90] flex max-h-[calc(100vh-16px)] w-[278px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl p-2.5 text-xs"
           >
-            <MiniCalendarBody selectedDate={pickDate} onSelectDate={setPickDate} />
+            <div className="widget-scroll-hairline min-h-0 flex-1 overflow-y-auto">
+              <MiniCalendarBody compact selectedDate={pickDate} onSelectDate={setPickDate} />
 
-            {/* 时间点选择 */}
-            <div className="mt-2 space-y-1.5 border-t border-white/10 pt-2">
-              <div className="flex flex-wrap gap-1">
-                {['09:00', '12:00', '15:00', '18:00', '20:00'].map((tp) => {
-                  const [hh, mm] = tp.split(':');
-                  const active = pickHour === hh && pickMinute === mm;
-                  return (
-                    <button
-                      key={tp}
-                      type="button"
-                      onClick={() => {
-                        setPickHour(hh);
-                        setPickMinute(mm);
-                      }}
-                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                        active
-                          ? 'accent-solid-btn font-semibold'
-                          : 'bg-white/10 text-slate-200 hover:bg-white/20'
-                      }`}
-                    >
-                      {tp}
-                    </button>
-                  );
-                })}
-              </div>
+              {/* 时间点选择 */}
+              <div className="mt-2 space-y-1.5 border-t border-white/10 pt-2">
+                <div className="flex flex-wrap gap-1">
+                  {['09:00', '12:00', '15:00', '18:00', '20:00'].map((tp) => {
+                    const [hh, mm] = tp.split(':');
+                    const active = pickHour === hh && pickMinute === mm;
+                    return (
+                      <button
+                        key={tp}
+                        type="button"
+                        onClick={() => {
+                          setPickHour(hh);
+                          setPickMinute(mm);
+                        }}
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          active
+                            ? 'accent-solid-btn font-semibold'
+                            : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                        }`}
+                      >
+                        {tp}
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <div className="flex items-center gap-1.5 text-[11px]">
-                <Clock className="h-3.5 w-3.5 shrink-0 accent-text" />
-                <select
-                  value={pickHour}
-                  onChange={(e) => setPickHour(e.target.value)}
-                  className="flex-1 rounded border border-white/15 bg-slate-900/90 px-2 py-1 font-mono text-white outline-none"
-                >
-                  {HOURS.map((h) => (
-                    <option key={h} value={h}>
-                      {h} 时
-                    </option>
-                  ))}
-                </select>
-                <span>:</span>
-                <select
-                  value={pickMinute}
-                  onChange={(e) => setPickMinute(e.target.value)}
-                  className="flex-1 rounded border border-white/15 bg-slate-900/90 px-2 py-1 font-mono text-white outline-none"
-                >
-                  {MINUTES.map((m) => (
-                    <option key={m} value={m}>
-                      {m} 分
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <Clock className="h-3.5 w-3.5 shrink-0 accent-text" />
+                  <select
+                    value={pickHour}
+                    onChange={(e) => setPickHour(e.target.value)}
+                    className="flex-1 rounded border border-white/15 bg-slate-900/90 px-2 py-1 font-mono text-white outline-none"
+                  >
+                    {HOURS.map((h) => (
+                      <option key={h} value={h}>
+                        {h} 时
+                      </option>
+                    ))}
+                  </select>
+                  <span>:</span>
+                  <select
+                    value={pickMinute}
+                    onChange={(e) => setPickMinute(e.target.value)}
+                    className="flex-1 rounded border border-white/15 bg-slate-900/90 px-2 py-1 font-mono text-white outline-none"
+                  >
+                    {MINUTES.map((m) => (
+                      <option key={m} value={m}>
+                        {m} 分
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
 
-            <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-2">
+            <div className="mt-2 flex shrink-0 items-center justify-between border-t border-white/10 pt-2">
               <span className="text-[10.5px] text-slate-300">
                 将于 <span className="font-mono accent-text">{dayjs(pickDate).format('MM-DD')} {pickHour}:{pickMinute}</span> 提醒
               </span>

@@ -27,16 +27,19 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, RunEvent};
 use window_manager::{
-    begin_interactive_move_resize, bind_snapped_widgets, close_filter_popover, close_task_editor,
-    close_widget_window, create_new_widget, create_widget_window, delete_custom_theme_preset,
-    end_interactive_move_resize, get_editor_context, get_filter_context, get_layout_state,
-    get_settings_context, get_sync_leader, hide_widget_window, open_settings, open_settings_window,
-    open_task_editor, preview_global_theme, preview_widget_config, reset_all_widgets_to_center,
-    restore_all_widgets, save_custom_theme_preset, set_all_widgets_pinned, set_widget_popup_state,
-    set_window_backdrop, start_widget_drag, start_widget_resize, toggle_all_widgets_visibility,
-    toggle_filter_popover, unbind_widget_group, update_default_reminders,
-    update_editor_preferences, update_general_config, update_global_theme, update_project_colors,
-    update_weather_config, update_widget_config, ViewMode, WindowManagerState,
+    begin_interactive_move_resize, bind_snapped_widgets, clear_reminder_alerts,
+    close_filter_popover, close_task_editor, close_widget_window, create_new_widget,
+    create_widget_window, delete_custom_theme_preset, dismiss_reminder_alert,
+    end_interactive_move_resize, get_active_reminders, get_editor_context, get_filter_context,
+    get_layout_state, get_settings_context, get_sync_leader, hide_widget_window, list_system_fonts,
+    open_external_url, open_settings, open_settings_window, open_task_editor, preview_global_theme,
+    preview_widget_config, reset_all_widgets_to_center, resize_filter_popover, restore_all_widgets,
+    save_custom_theme_preset, send_test_reminder, set_all_widgets_pinned, set_widget_popup_state,
+    set_window_backdrop, snooze_reminder_alert, start_widget_drag, start_widget_resize,
+    toggle_all_widgets_visibility, toggle_filter_popover, unbind_widget_group,
+    update_default_reminders, update_editor_preferences, update_general_config,
+    update_global_theme, update_notification_config, update_project_colors, update_weather_config,
+    update_widget_config, ViewMode, WindowManagerState,
 };
 
 fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -62,7 +65,8 @@ fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let sync_now = MenuItem::with_id(app, "tray_sync_now", "立即同步", true, None::<&str>)?;
     let open_appearance = MenuItem::with_id(app, "tray_settings_appearance", "外观设置", true, None::<&str>)?;
     let open_general = MenuItem::with_id(app, "tray_settings_general", "常规设置", true, None::<&str>)?;
-    let open_account = MenuItem::with_id(app, "tray_settings_auth", "账号与同步", true, None::<&str>)?;
+    let open_notifications = MenuItem::with_id(app, "tray_settings_notifications", "通知设置", true, None::<&str>)?;
+    let open_account = MenuItem::with_id(app, "tray_settings_auth", "账号设置", true, None::<&str>)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
 
     let quit_app = MenuItem::with_id(app, "tray_quit", "退出", true, None::<&str>)?;
@@ -81,6 +85,7 @@ fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &sync_now,
             &open_appearance,
             &open_general,
+            &open_notifications,
             &open_account,
             &sep3,
             &quit_app,
@@ -91,6 +96,9 @@ fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .register_uri_scheme_protocol("wallpaper", |ctx, _request| {
+            wallpaper::handle_wallpaper_protocol(ctx.app_handle())
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             toggle_all_widgets_visibility(app, true);
             if let Some(settings_win) =
@@ -168,6 +176,12 @@ pub fn run() {
                             let _ = open_settings_window(&app_c, "general", None);
                         });
                     }
+                    "tray_settings_notifications" => {
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = open_settings_window(&app_c, "notifications", None);
+                        });
+                    }
                     "tray_settings_auth" => {
                         let app_c = app.clone();
                         tauri::async_runtime::spawn(async move {
@@ -201,6 +215,7 @@ pub fn run() {
             get_layout_state,
             get_settings_context,
             get_sync_leader,
+            list_system_fonts,
             preview_global_theme,
             update_global_theme,
             preview_widget_config,
@@ -211,7 +226,13 @@ pub fn run() {
             update_editor_preferences,
             update_weather_config,
             update_general_config,
+            update_notification_config,
             update_project_colors,
+            get_active_reminders,
+            dismiss_reminder_alert,
+            clear_reminder_alerts,
+            snooze_reminder_alert,
+            send_test_reminder,
             bind_snapped_widgets,
             unbind_widget_group,
             set_widget_popup_state,
@@ -221,8 +242,10 @@ pub fn run() {
             get_editor_context,
             close_task_editor,
             toggle_filter_popover,
+            resize_filter_popover,
             get_filter_context,
             close_filter_popover,
+            open_external_url,
             get_wallpaper_version,
             get_desktop_wallpaper,
             get_monitors_layout,

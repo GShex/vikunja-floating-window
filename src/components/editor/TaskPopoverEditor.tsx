@@ -12,6 +12,7 @@ import {
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import {
+  AlertCircle,
   Bell,
   Calendar,
   CheckCircle2,
@@ -154,7 +155,11 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
       if (!standaloneWindow && !next) onClose();
     },
     placement: 'right-start',
-    middleware: [offset(8), flip(), shift({ padding: 8 })],
+    middleware: [
+      offset(8),
+      flip({ padding: 8, fallbackStrategy: 'bestFit' }),
+      shift({ padding: 8, crossAxis: true }),
+    ],
     whileElementsMounted: autoUpdate,
   });
 
@@ -194,6 +199,7 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
   const [hexColor, setHexColor] = useState('');
   const [description, setDescription] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [titleError, setTitleError] = useState<string | null>(null);
 
   const [localWidth, setLocalWidth] = useState(editorWidth);
   const [localHeight, setLocalHeight] = useState(editorHeight);
@@ -252,6 +258,7 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
     if (!target) return;
     setConfirmDelete(false);
     setNewLabelInput('');
+    setTitleError(null);
 
     if (target.mode === 'edit' && target.task) {
       const t = target.task;
@@ -359,7 +366,12 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
   const commitPayload = (overrideDone?: boolean) => {
     if (submittedRef.current) return;
     const cleanTitle = title.trim();
-    if (!cleanTitle) return;
+    if (!cleanTitle) {
+      setTitleError('请先填写事项标题');
+      const el = editorTitleWrap ? titleAreaRef.current : titleInputRef.current;
+      el?.focus();
+      return;
+    }
     submittedRef.current = true;
     const rep = computeRepeatPayload();
     const effectiveDone = overrideDone !== undefined ? overrideDone : done;
@@ -501,9 +513,9 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
             if (el.closest('button, input, textarea, select')) return;
             getCurrentWindow().startDragging().catch(() => {});
           }}
-          className={`flex shrink-0 items-start gap-2 border-b border-white/10 px-3.5 pb-2 pt-3 ${
-            standaloneWindow ? 'cursor-move' : ''
-          }`}
+          className={`flex shrink-0 items-start gap-2 border-b px-3.5 pb-2 pt-3 ${
+            titleError ? 'border-rose-400/70' : 'border-white/10'
+          } ${standaloneWindow ? 'cursor-move' : ''}`}
         >
           {editorTitleWrap ? (
             <textarea
@@ -511,7 +523,10 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
               rows={1}
               autoFocus
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (titleError) setTitleError(null);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -519,7 +534,9 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
                 }
               }}
               placeholder="事项标题"
-              className="min-h-[24px] flex-1 resize-none overflow-hidden bg-transparent text-sm font-medium leading-snug text-white outline-none placeholder:text-slate-400"
+              className={`min-h-[24px] flex-1 resize-none overflow-hidden bg-transparent text-sm font-medium leading-snug text-white outline-none ${
+                titleError ? 'placeholder:text-rose-300/90' : 'placeholder:text-slate-400'
+              }`}
             />
           ) : (
             <input
@@ -527,9 +544,14 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
               type="text"
               autoFocus
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (titleError) setTitleError(null);
+              }}
               placeholder="事项标题"
-              className="flex-1 bg-transparent text-sm font-medium text-white outline-none placeholder:text-slate-400"
+              className={`flex-1 bg-transparent text-sm font-medium text-white outline-none ${
+                titleError ? 'placeholder:text-rose-300/90' : 'placeholder:text-slate-400'
+              }`}
             />
           )}
 
@@ -561,6 +583,13 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
             </button>
           </div>
         </div>
+
+        {titleError && (
+          <div className="flex shrink-0 items-center gap-1.5 border-b border-rose-400/25 bg-rose-500/15 px-3.5 py-1.5 text-[11px] text-rose-200">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-300" />
+            <span>{titleError}</span>
+          </div>
+        )}
 
         {/* 中部可滚动内容区 */}
         <div className="widget-scroll min-h-0 flex-1 space-y-2 overflow-y-auto px-3.5 py-2.5">

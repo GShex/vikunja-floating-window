@@ -10,7 +10,7 @@ import {
   normalizeHexColor,
   parseVikunjaDate,
 } from '../../types/vikunja';
-import { WidgetThemeConfig } from '../../types/widget';
+import { WeekStartDay, WidgetThemeConfig } from '../../types/widget';
 import { getChineseCalendarInfo } from '../../utils/chineseLunar';
 import { useHolidayStore } from '../../services/holidaySubscription';
 import {
@@ -21,16 +21,16 @@ import {
 import {
   getTaskFontOpticalStyle,
   getTaskSpanRange,
+  getWeekStartDayjs,
   resolveTaskBarStyle,
   resolveTaskColor,
 } from '../../utils/calendarGrid';
 
 dayjs.extend(isoWeek);
 
-const SHORT_WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-
 interface WeekViewProps {
   anchorDate: Date;
+  weekStartDay?: WeekStartDay;
   selectedDateKey: string | null;
   tasks: VikunjaTask[];
   projects: VikunjaProject[];
@@ -208,7 +208,7 @@ const DraggableWeekCard: React.FC<{
 
 const DroppableWeekColumn: React.FC<{
   day: dayjs.Dayjs;
-  dayIdx: number;
+  weekdayLabel: string;
   isSelected: boolean;
   isNarrow: boolean;
   isLast: boolean;
@@ -217,6 +217,7 @@ const DroppableWeekColumn: React.FC<{
   projectColors?: Record<string, string>;
   theme: WidgetThemeConfig;
   showChineseCalendar: boolean;
+  showWeather: boolean;
   createTriggerMode: 'click_selected' | 'double_click';
   dayForecast?: DayWeatherForecast;
   resizingTaskId: number | null;
@@ -233,7 +234,7 @@ const DroppableWeekColumn: React.FC<{
   ) => void;
 }> = ({
   day,
-  dayIdx,
+  weekdayLabel,
   isSelected,
   isNarrow,
   isLast,
@@ -242,6 +243,7 @@ const DroppableWeekColumn: React.FC<{
   projectColors,
   theme,
   showChineseCalendar,
+  showWeather,
   createTriggerMode,
   dayForecast,
   resizingTaskId,
@@ -268,6 +270,26 @@ const DroppableWeekColumn: React.FC<{
   const dateFontSize = theme.dateFontSize || 12;
   const taskFontSize = theme.taskFontSize || 11;
   const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
+  const hasMetaRow = showChineseCalendar || showWeather;
+
+  const plusButtonEl = (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        const colEl = e.currentTarget.closest('.group\\/wcol') as HTMLElement | null;
+        onDoubleClickCreate(colEl || e.currentTarget);
+      }}
+      className={
+        isNarrow
+          ? 'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-slate-900/80 text-white opacity-0 shadow-sm transition hover:bg-slate-800/95 group-hover/wcol:opacity-100'
+          : 'pointer-events-none absolute right-0 top-1/2 z-10 inline-flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded bg-slate-900/80 text-white opacity-0 shadow-sm transition hover:bg-slate-800/95 group-hover/wcol:pointer-events-auto group-hover/wcol:opacity-100'
+      }
+      title={`在 ${dateKey} 新建事件`}
+    >
+      <Plus className="h-2.5 w-2.5" />
+    </button>
+  );
 
   return (
     <div
@@ -299,86 +321,160 @@ const DroppableWeekColumn: React.FC<{
       }}
       className="group/wcol flex min-h-0 flex-col p-1.5 transition-colors"
     >
-      <div
-        style={{ fontSize: `${dateFontSize}px` }}
-        className="mb-1.5 flex shrink-0 items-center justify-between gap-1"
-      >
-        <div className="flex min-w-0 items-center gap-1">
-          <span className="font-medium opacity-85">{SHORT_WEEKDAYS[dayIdx]}</span>
-          <span
-            className={
-              isToday
-                ? 'inline-flex items-center rounded-full px-1.5 py-0.5 font-bold leading-none no-text-shadow'
-                : 'font-semibold'
-            }
-            style={
-              isToday
-                ? {
-                    fontSize: `${Math.max(9.5, dateFontSize - 0.5)}px`,
-                    backgroundColor: 'var(--widget-accent)',
-                    color: 'var(--widget-accent-fg)',
-                  }
-                : undefined
-            }
-          >
-            {day.format('MM.DD')}
-          </span>
+      {isNarrow ? (
+        <div
+          style={{ fontSize: `${dateFontSize}px` }}
+          className="mb-1.5 flex shrink-0 items-center justify-between gap-1 whitespace-nowrap"
+        >
+          <div className="flex min-w-0 items-center gap-1 whitespace-nowrap">
+            <span className="shrink-0 whitespace-nowrap font-medium opacity-85">
+              {weekdayLabel}
+            </span>
+            <span
+              className={
+                isToday
+                  ? 'inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-0.5 font-bold leading-none no-text-shadow'
+                  : 'shrink-0 whitespace-nowrap font-semibold'
+              }
+              style={
+                isToday
+                  ? {
+                      fontSize: `${Math.max(9.5, dateFontSize - 0.5)}px`,
+                      backgroundColor: 'var(--widget-accent)',
+                      color: 'var(--widget-accent-fg)',
+                    }
+                  : undefined
+              }
+            >
+              {day.format('MM.DD')}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+            {cnInfo && (
+              <span
+                style={{ fontSize: `${Math.max(8.5, dateFontSize - 1.5)}px` }}
+                className={`whitespace-nowrap ${cnInfo.isJieQi ? 'accent-text font-medium' : 'opacity-75'}`}
+              >
+                {cnInfo.lunarText}
+              </span>
+            )}
+            {cnInfo?.holidayBadge && (
+              <span
+                style={{
+                  width: `${Math.max(12, dateFontSize + 2)}px`,
+                  height: `${Math.max(12, dateFontSize + 2)}px`,
+                  fontSize: `${Math.max(8, dateFontSize - 3)}px`,
+                  backgroundColor:
+                    cnInfo.holidayBadge === '休'
+                      ? 'var(--widget-rest-bg)'
+                      : 'var(--widget-work-bg)',
+                  color:
+                    cnInfo.holidayBadge === '休'
+                      ? 'var(--widget-rest-fg)'
+                      : 'var(--widget-work-fg)',
+                }}
+                className="inline-flex shrink-0 items-center justify-center rounded-[2px] font-bold no-text-shadow"
+              >
+                {cnInfo.holidayBadge}
+              </span>
+            )}
+            {dayForecast && (
+              <span
+                style={{ fontSize: `${Math.max(8.5, dateFontSize - 2.5)}px` }}
+                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap opacity-80"
+                title={dayForecast.text}
+              >
+                {renderWeatherIcon(dayForecast.dayText, 'h-2.5 w-2.5 shrink-0')}
+                {dayForecast.highTemp !== null && <span>{dayForecast.highTemp}°</span>}
+              </span>
+            )}
+            {plusButtonEl}
+          </div>
         </div>
-        <div className="flex items-center gap-1">
-          {cnInfo && (
-            <span
-              style={{ fontSize: `${Math.max(8.5, dateFontSize - 1.5)}px` }}
-              className={cnInfo.isJieQi ? 'accent-text font-medium' : 'opacity-75'}
-            >
-              {cnInfo.lunarText}
-            </span>
-          )}
-          {cnInfo?.holidayBadge && (
-            <span
-              style={{
-                width: `${Math.max(12, dateFontSize + 2)}px`,
-                height: `${Math.max(12, dateFontSize + 2)}px`,
-                fontSize: `${Math.max(8, dateFontSize - 3)}px`,
-                backgroundColor:
-                  cnInfo.holidayBadge === '休'
-                    ? 'var(--widget-rest-bg)'
-                    : 'var(--widget-work-bg)',
-                color:
-                  cnInfo.holidayBadge === '休'
-                    ? 'var(--widget-rest-fg)'
-                    : 'var(--widget-work-fg)',
-              }}
-              className="inline-flex shrink-0 items-center justify-center rounded-[2px] font-bold no-text-shadow"
-            >
-              {cnInfo.holidayBadge}
-            </span>
-          )}
-          {dayForecast && (
-            <span
-              style={{ fontSize: `${Math.max(8.5, dateFontSize - 2.5)}px` }}
-              className="hidden items-center gap-0.5 opacity-80 sm:inline-flex group-hover/wcol:hidden"
-              title={dayForecast.text}
-            >
-              {renderWeatherIcon(dayForecast.dayText, 'h-2.5 w-2.5')}
-              {dayForecast.highTemp !== null && <span>{dayForecast.highTemp}°</span>}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              const colEl = e.currentTarget.closest('.group\\/wcol') as HTMLElement | null;
-              onDoubleClickCreate(colEl || e.currentTarget);
-            }}
-            className="hidden h-3.5 w-3.5 items-center justify-center rounded hover:bg-white/20 group-hover/wcol:inline-flex"
-            title={`在 ${dateKey} 新建事件`}
-          >
-            <Plus className="h-2.5 w-2.5" />
-          </button>
-        </div>
-      </div>
+      ) : (
+        <div
+          style={{ fontSize: `${dateFontSize}px` }}
+          className="mb-1.5 flex shrink-0 flex-col gap-0.5"
+        >
+          {/* 第一行：周几 + 日期（悬浮 + 按钮以右上角浮层形式出现，避免挤压文字） */}
+          <div className="relative flex items-center justify-between gap-1 whitespace-nowrap leading-none">
+            <div className="flex min-w-0 items-center gap-1 whitespace-nowrap">
+              <span className="shrink-0 whitespace-nowrap font-medium opacity-85">
+                {weekdayLabel}
+              </span>
+              <span
+                className={
+                  isToday
+                    ? 'inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-0.5 font-bold leading-none no-text-shadow'
+                    : 'shrink-0 whitespace-nowrap font-semibold'
+                }
+                style={
+                  isToday
+                    ? {
+                        fontSize: `${Math.max(9.5, dateFontSize - 0.5)}px`,
+                        backgroundColor: 'var(--widget-accent)',
+                        color: 'var(--widget-accent-fg)',
+                      }
+                    : undefined
+                }
+              >
+                {day.format('MM.DD')}
+              </span>
+            </div>
+            {plusButtonEl}
+          </div>
 
-      <div className="widget-scroll flex flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
+          {/* 第二行：农历/休班 与 天气分列左右，互不挤压 */}
+          {hasMetaRow && (
+            <div className="flex min-h-[15px] items-center justify-between gap-1 whitespace-nowrap leading-none">
+              <div className="flex min-w-0 items-center gap-1">
+                {cnInfo && (
+                  <span
+                    style={{ fontSize: `${Math.max(8.5, dateFontSize - 1.5)}px` }}
+                    className={`truncate whitespace-nowrap ${
+                      cnInfo.isJieQi ? 'accent-text font-medium' : 'opacity-75'
+                    }`}
+                  >
+                    {cnInfo.lunarText}
+                  </span>
+                )}
+                {cnInfo?.holidayBadge && (
+                  <span
+                    style={{
+                      width: `${Math.max(12, dateFontSize + 2)}px`,
+                      height: `${Math.max(12, dateFontSize + 2)}px`,
+                      fontSize: `${Math.max(8, dateFontSize - 3)}px`,
+                      backgroundColor:
+                        cnInfo.holidayBadge === '休'
+                          ? 'var(--widget-rest-bg)'
+                          : 'var(--widget-work-bg)',
+                      color:
+                        cnInfo.holidayBadge === '休'
+                          ? 'var(--widget-rest-fg)'
+                          : 'var(--widget-work-fg)',
+                    }}
+                    className="inline-flex shrink-0 items-center justify-center rounded-[2px] font-bold no-text-shadow"
+                  >
+                    {cnInfo.holidayBadge}
+                  </span>
+                )}
+              </div>
+              {dayForecast && (
+                <span
+                  style={{ fontSize: `${Math.max(8.5, dateFontSize - 2.5)}px` }}
+                  className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap opacity-80"
+                  title={dayForecast.text}
+                >
+                  {renderWeatherIcon(dayForecast.dayText, 'h-2.5 w-2.5 shrink-0')}
+                  {dayForecast.highTemp !== null && <span>{dayForecast.highTemp}°</span>}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="widget-scroll-hairline flex flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
         {tasks.map((task) => (
           <DraggableWeekCard
             key={task.id}
@@ -405,6 +501,7 @@ interface WeekFluidSession {
   origEndKey: string;
   fixedIdx: number;
   topPx: number;
+  heightPx: number;
   color: string;
 }
 
@@ -415,6 +512,7 @@ interface WeekFluidVisual {
 
 export const WeekView: React.FC<WeekViewProps> = ({
   anchorDate,
+  weekStartDay = 'monday',
   selectedDateKey,
   tasks,
   projects,
@@ -431,7 +529,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const columnsGridRef = useRef<HTMLDivElement | null>(null);
-  const [isNarrow, setIsNarrow] = useState(false);
+  const isNarrow = false;
   const [resizeSession, setResizeSession] = useState<WeekFluidSession | null>(null);
   const [resizeVisual, setResizeVisual] = useState<WeekFluidVisual | null>(null);
 
@@ -442,24 +540,20 @@ export const WeekView: React.FC<WeekViewProps> = ({
   const justResizedUntilRef = useRef(0);
   const weather = useWeatherStore((s) => s.weather);
 
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setIsNarrow(entry.contentRect.width < 520);
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  const shortWeekdays = useMemo(
+    () =>
+      weekStartDay === 'sunday'
+        ? ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+        : ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
+    [weekStartDay],
+  );
 
   const weekDays = useMemo(() => {
-    const start = dayjs(anchorDate).startOf('isoWeek');
+    const start = getWeekStartDayjs(anchorDate, weekStartDay);
     return Array.from({ length: 7 }, (_, i) => start.add(i, 'day'));
-  }, [anchorDate]);
+  }, [anchorDate, weekStartDay]);
 
-  const weekStartDay = weekDays[0].startOf('day');
+  const weekFirstDay = weekDays[0].startOf('day');
   const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
   const taskFontSize = theme.taskFontSize || 11;
 
@@ -488,19 +582,24 @@ export const WeekView: React.FC<WeekViewProps> = ({
     const origEndKey =
       span.isMultiDay && span.endDay ? span.endDay.format('YYYY-MM-DD') : origStartKey;
 
-    const origStartIdx = dayjs(origStartKey).startOf('day').diff(weekStartDay, 'day');
-    const origEndIdx = dayjs(origEndKey).startOf('day').diff(weekStartDay, 'day');
+    const origStartIdx = dayjs(origStartKey).startOf('day').diff(weekFirstDay, 'day');
+    const origEndIdx = dayjs(origEndKey).startOf('day').diff(weekFirstDay, 'day');
     const fixedIdx = edge === 'start' ? origEndIdx : origStartIdx;
     const activeIdx = edge === 'start' ? origStartIdx : origEndIdx;
     const initCol = edge === 'start' ? origStartIdx : origEndIdx + 1;
 
     let topPx = 28;
+    let heightPx = taskFontSize + 7;
     const containerEl = containerRef.current;
     if (containerEl && barEl) {
+      const barRect = barEl.getBoundingClientRect();
       topPx = Math.max(
         4,
-        barEl.getBoundingClientRect().top - containerEl.getBoundingClientRect().top,
+        barRect.top - containerEl.getBoundingClientRect().top,
       );
+      if (barRect.height > 4) {
+        heightPx = Math.max(14, Math.round(barRect.height * 10) / 10);
+      }
     }
 
     const session: WeekFluidSession = {
@@ -510,6 +609,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       origEndKey,
       fixedIdx,
       topPx,
+      heightPx,
       color: resolveTaskColor(task, projects, defaultTaskColor, projectColors),
     };
 
@@ -557,7 +657,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
           ?.closest('[data-date-key]') as HTMLElement | null;
         const hoveredKey = el?.dataset.dateKey;
         if (hoveredKey) {
-          const idx = dayjs(hoveredKey).startOf('day').diff(weekStartDay, 'day');
+          const idx = dayjs(hoveredKey).startOf('day').diff(weekFirstDay, 'day');
           if (idx >= 0 && idx <= 6) {
             hoveredColRef.current = idx;
             targetColRef.current = idx + 0.5;
@@ -586,8 +686,8 @@ export const WeekView: React.FC<WeekViewProps> = ({
       if (!session) return;
       const startIdx = Math.min(session.fixedIdx, finalCol);
       const endIdx = Math.max(session.fixedIdx, finalCol);
-      const startKey = weekStartDay.add(startIdx, 'day').format('YYYY-MM-DD');
-      const endKey = weekStartDay.add(endIdx, 'day').format('YYYY-MM-DD');
+      const startKey = weekFirstDay.add(startIdx, 'day').format('YYYY-MM-DD');
+      const endKey = weekFirstDay.add(endIdx, 'day').format('YYYY-MM-DD');
       if (startKey !== session.origStartKey || endKey !== session.origEndKey) {
         onResizeTaskSpan(session.task, startKey, endKey);
       }
@@ -604,7 +704,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
     };
-  }, [resizeSession, isNarrow, weekStartDay, onResizeTaskSpan]);
+  }, [resizeSession, isNarrow, weekFirstDay, onResizeTaskSpan]);
 
   const { spanningTasks, tasksByDay } = useMemo(() => {
     const weekStart = weekDays[0].startOf('day');
@@ -696,10 +796,10 @@ export const WeekView: React.FC<WeekViewProps> = ({
     if (!resizeSession || !resizeVisual) return null;
     const sIdx = Math.min(resizeSession.fixedIdx, resizeVisual.hoveredCol);
     const eIdx = Math.max(resizeSession.fixedIdx, resizeVisual.hoveredCol);
-    const sStr = weekStartDay.add(sIdx, 'day').format('MM.DD');
-    const eStr = weekStartDay.add(eIdx, 'day').format('MM.DD');
+    const sStr = weekFirstDay.add(sIdx, 'day').format('MM.DD');
+    const eStr = weekFirstDay.add(eIdx, 'day').format('MM.DD');
     return sIdx === eIdx ? sStr : `${sStr} ~ ${eStr}`;
-  }, [resizeSession, resizeVisual, weekStartDay]);
+  }, [resizeSession, resizeVisual, weekFirstDay]);
 
   const handleSafeEdit = (task: VikunjaTask, el: HTMLElement) => {
     if (Date.now() < justResizedUntilRef.current) return;
@@ -798,7 +898,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
       <div
         ref={columnsGridRef}
         className={`min-h-0 flex-1 overflow-hidden rounded-[2px] ${
-          isNarrow ? 'widget-scroll flex flex-col overflow-y-auto' : 'grid grid-cols-7'
+          isNarrow ? 'widget-scroll-hairline flex flex-col overflow-y-auto' : 'grid grid-cols-7'
         }`}
         style={{ border: `1px solid ${borderColor}` }}
       >
@@ -808,7 +908,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
             <DroppableWeekColumn
               key={dk}
               day={day}
-              dayIdx={idx}
+              weekdayLabel={shortWeekdays[idx]}
               isSelected={dk === selectedDateKey}
               isNarrow={isNarrow}
               isLast={idx === 6}
@@ -817,6 +917,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
               projectColors={projectColors}
               theme={theme}
               showChineseCalendar={showChineseCalendar}
+              showWeather={showWeather}
               createTriggerMode={createTriggerMode}
               dayForecast={showWeather ? weather?.forecasts?.[dk] : undefined}
               resizingTaskId={resizeSession?.task.id ?? null}
@@ -849,12 +950,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
                 top: `${resizeSession.topPx}px`,
                 left: `calc(${fluidBarGeom.leftPct}% + 3px)`,
                 width: `max(16px, calc(${fluidBarGeom.widthPct}% - 6px))`,
-                height: `${taskFontSize + 9}px`,
+                height: `${resizeSession.heightPx}px`,
                 fontSize: `${taskFontSize}px`,
                 backgroundColor: bg,
                 color: textColor,
                 textShadow,
-                boxShadow: '0 2px 10px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255,255,255,0.68)',
+                boxShadow:
+                  '0 2px 8px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(255,255,255,0.68)',
                 ...optical,
               }}
               className="widget-task-text flex items-center rounded-[3px] px-2 leading-none"

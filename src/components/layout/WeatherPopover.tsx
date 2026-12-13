@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import dayjs from 'dayjs';
 import { LocateFixed, MapPin, RefreshCw, X } from 'lucide-react';
 import { WeatherConfig, WeatherProviderId } from '../../types/widget';
 import {
@@ -13,14 +14,20 @@ import {
 } from '../../services/weatherService';
 
 interface WeatherPopoverProps {
+  standaloneWindow?: boolean;
   config: WeatherConfig;
+  className?: string;
   onUpdateConfig: (next: WeatherConfig) => void;
   onHideWidgetWeather?: () => void;
   onClose: () => void;
 }
 
+const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
 export const WeatherPopover: React.FC<WeatherPopoverProps> = ({
+  standaloneWindow = false,
   config,
+  className = '',
   onUpdateConfig,
   onHideWidgetWeather,
   onClose,
@@ -34,6 +41,12 @@ export const WeatherPopover: React.FC<WeatherPopoverProps> = ({
   const [selectedProvince, setSelectedProvince] = useState(config.provinceCode || '');
   const [cities, setCities] = useState<WeatherCity[]>([]);
   const [citySearch, setCitySearch] = useState('');
+
+  useEffect(() => {
+    if (config.provinceCode) {
+      setSelectedProvince(config.provinceCode);
+    }
+  }, [config.provinceCode]);
 
   useEffect(() => {
     if (!config.autoLocate) {
@@ -62,10 +75,28 @@ export const WeatherPopover: React.FC<WeatherPopoverProps> = ({
     return list.filter((c) => c.city.includes(q) || c.province.includes(q));
   }, [cities, citiesMap, selectedProvince, citySearch]);
 
+  const sevenDayForecasts = useMemo(() => {
+    const raw = weather?.forecasts;
+    if (!raw) return [];
+    const all = Object.values(raw)
+      .filter((item) => item && typeof item.dateKey === 'string' && item.dateKey.length >= 10)
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+    const todayKey = dayjs().format('YYYY-MM-DD');
+    const upcoming = all.filter((item) => item.dateKey >= todayKey).slice(0, 7);
+    return upcoming.length > 0 ? upcoming : all.slice(-7);
+  }, [weather?.forecasts]);
+
   return (
     <div
+      data-no-drag="true"
+      data-header-popover="true"
+      onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="widget-glass-popover widget-scroll absolute right-0 top-9 z-50 max-h-[calc(100vh-44px)] w-72 overflow-y-auto rounded-xl p-3 text-xs"
+      className={
+        standaloneWindow
+          ? `w-full cursor-default p-3 text-xs select-none ${className}`
+          : `widget-glass-popover widget-scroll-hairline absolute right-0 top-9 z-50 max-h-[calc(100vh-44px)] w-[296px] max-w-[calc(100vw-24px)] cursor-default overflow-y-auto rounded-xl p-3 text-xs ${className}`
+      }
     >
       <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-1.5">
         <div className="flex items-center gap-1.5 font-medium text-slate-100">
@@ -112,6 +143,63 @@ export const WeatherPopover: React.FC<WeatherPopoverProps> = ({
               预警：{weather.alertText}
             </div>
           )}
+        </div>
+      )}
+
+      {sevenDayForecasts.length > 0 && (
+        <div className="mb-2.5 rounded-lg border border-white/10 bg-white/5 px-2 py-1.5">
+          <div className="mb-1 flex items-center justify-between px-1">
+            <span className="text-[10.5px] font-medium text-slate-300">
+              近 {sevenDayForecasts.length} 天天气
+            </span>
+            {weather?.sourceName && (
+              <span className="text-[10px] text-slate-500">{weather.sourceName}</span>
+            )}
+          </div>
+          <div className="space-y-0.5">
+            {sevenDayForecasts.map((fc) => {
+              const d = dayjs(fc.dateKey).startOf('day');
+              const diff = d.diff(dayjs().startOf('day'), 'day');
+              const dayLabel = diff === 0 ? '今天' : diff === 1 ? '明天' : WEEKDAY_LABELS[d.day()];
+              const shortDate = d.format('MM.DD');
+              const low = fc.lowTemp;
+              const high = fc.highTemp;
+              const tempRange =
+                low !== null && high !== null
+                  ? low === high
+                    ? `${high}°`
+                    : `${low}° ~ ${high}°`
+                  : high !== null
+                    ? `${high}°`
+                    : low !== null
+                      ? `${low}°`
+                      : '--';
+              return (
+                <div
+                  key={fc.dateKey}
+                  className={`flex items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px] ${
+                    diff === 0 ? 'bg-white/[0.07] font-medium text-white' : 'text-slate-200'
+                  }`}
+                >
+                  <div className="flex w-[76px] shrink-0 items-center gap-1.5">
+                    <span className={diff === 0 ? 'accent-text font-semibold' : 'text-slate-200'}>
+                      {dayLabel}
+                    </span>
+                    <span className="text-[10px] text-slate-400">{shortDate}</span>
+                  </div>
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {renderWeatherIcon(fc.dayText || fc.text, 'h-3.5 w-3.5 shrink-0')}
+                    <span className="truncate text-[10.5px] text-slate-300" title={fc.text}>
+                      {fc.text}
+                    </span>
+                  </div>
+                  <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-slate-200">
+                    {tempRange}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

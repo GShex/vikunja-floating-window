@@ -12,7 +12,8 @@ use windows::Win32::Foundation::{BOOL, HWND};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWM_SYSTEMBACKDROP_TYPE,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWM_SYSTEMBACKDROP_TYPE,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
@@ -37,12 +38,32 @@ impl Default for BackdropEffect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppliedDwmState {
     None,
+    BlurBehind,
     AcrylicBlur(u32),
 }
 
-static APPLIED_DWM_STATES: OnceLock<Mutex<HashMap<isize, AppliedDwmState>>> = OnceLock::new();
+#[derive(Debug, Clone, Copy)]
+struct WindowBlurEntry {
+    configured: AppliedDwmState,
+    applied: AppliedDwmState,
+    dragging: bool,
+    dock_collapsed: bool,
+}
 
-fn applied_map() -> &'static Mutex<HashMap<isize, AppliedDwmState>> {
+impl Default for WindowBlurEntry {
+    fn default() -> Self {
+        Self {
+            configured: AppliedDwmState::None,
+            applied: AppliedDwmState::None,
+            dragging: false,
+            dock_collapsed: false,
+        }
+    }
+}
+
+static APPLIED_DWM_STATES: OnceLock<Mutex<HashMap<isize, WindowBlurEntry>>> = OnceLock::new();
+
+fn applied_map() -> &'static Mutex<HashMap<isize, WindowBlurEntry>> {
     APPLIED_DWM_STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -140,9 +161,137 @@ unsafe fn clear_all_dwm_effects(hwnd: HWND) {
     let _ = DwmExtendFrameIntoClientArea(hwnd, &zero_margins);
 }
 
-/// 桌面浮窗统一采用 WebView2 真实壁纸对齐 GPU 高斯模糊与亚克力磨砂引擎，
-/// 故桌面浮窗保持 DWM 纯净透明合成（`disable_dwm = true`），100% 消除 Win11 DWM 闪烁与拖拽滞后；
-/// 仅独立设置窗口启用原生 DWM 亚克力质感。
+#[cfg(target_os = "windows")]
+fn resolve_effective_state(entry: &WindowBlurEntry) -> AppliedDwmState {
+    if entry.dock_collapsed {
+        return AppliedDwmState::None;
+    }
+    if entry.dragging {
+        return match entry.configured {
+            AppliedDwmState::AcrylicBlur(_) => AppliedDwmState::BlurBehind,
+            other => other,
+        };
+    }
+    entry.configured
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn set_corner_preference_raw(hwnd: HWND, rounded: bool) {
+    let pref = if rounded {
+        DWMWCP_ROUND
+    } else {
+        DWMWCP_DONOTROUND
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &pref as *const _ as *const c_void,
+        std::mem::size_of_val(&pref) as u32,
+    );
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn apply_dwm_state_raw(hwnd: HWND, state: AppliedDwmState) {
+    match state {
+        AppliedDwmState::None => {
+            clear_all_dwm_effects(hwnd);
+            set_corner_preference_raw(hwnd, false);
+        }
+        AppliedDwmState::BlurBehind => {
+            set_corner_preference_raw(hwnd, true);
+            set_accent_policy(hwnd, 3, 0, 0);
+        }
+        AppliedDwmState::AcrylicBlur(abgr) => {
+            set_corner_preference_raw(hwnd, true);
+            set_accent_policy(hwnd, 4, 2, abgr);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sync_window_blur_state(hwnd_key: isize) {
+    let target = {
+        let Ok(map) = applied_map().lock() else {
+            return;
+        };
+        let Some(entry) = map.get(&hwnd_key) else {
+            return;
+        };
+        let eff = resolve_effective_state(entry);
+        if eff == entry.applied {
+            return;
+        }
+        eff
+    };
+
+    let hwnd = HWND(hwnd_key as *mut c_void);
+    unsafe {
+        apply_dwm_state_raw(hwnd, target);
+    }
+
+    if let Ok(mut map) = applied_map().lock() {
+        if let Some(entry) = map.get_mut(&hwnd_key) {
+            entry.applied = target;
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_drag_mode_on_main_thread(hwnd_key: isize, dragging: bool) {
+    if hwnd_key == 0 {
+        return;
+    }
+    if let Ok(mut map) = applied_map().lock() {
+        let entry = map.entry(hwnd_key).or_default();
+        if entry.dragging == dragging {
+            return;
+        }
+        entry.dragging = dragging;
+    }
+    sync_window_blur_state(hwnd_key);
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_drag_mode_on_main_thread(_hwnd_key: isize, _dragging: bool) {}
+
+#[cfg(target_os = "windows")]
+pub fn set_dock_collapsed_on_main_thread(hwnd_key: isize, collapsed: bool) {
+    if hwnd_key == 0 {
+        return;
+    }
+    if let Ok(mut map) = applied_map().lock() {
+        let entry = map.entry(hwnd_key).or_default();
+        if entry.dock_collapsed == collapsed {
+            return;
+        }
+        entry.dock_collapsed = collapsed;
+    }
+    sync_window_blur_state(hwnd_key);
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_dock_collapsed_on_main_thread(_hwnd_key: isize, _collapsed: bool) {}
+
+#[cfg(target_os = "windows")]
+pub fn sync_corner_preference_on_main_thread(hwnd_key: isize) {
+    if hwnd_key == 0 {
+        return;
+    }
+    let rounded = applied_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&hwnd_key).map(|e| e.applied != AppliedDwmState::None))
+        .unwrap_or(false);
+    unsafe {
+        set_corner_preference_raw(HWND(hwnd_key as *mut c_void), rounded);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn sync_corner_preference_on_main_thread(_hwnd_key: isize) {}
+
+/// 桌面浮窗启用 Windows 原生 DWM 实时毛玻璃 / 亚克力模糊，
+/// 使浮窗背后的任意应用窗口、视频与桌面壁纸均可实时模糊透出。
 #[cfg(target_os = "windows")]
 pub fn apply_backdrop_on_main_thread(
     window: &WebviewWindow,
@@ -156,38 +305,33 @@ pub fn apply_backdrop_on_main_thread(
         Err(_) => return,
     };
     let key = raw_hwnd.0 as isize;
-    let prev = applied_map()
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&key).copied())
-        .unwrap_or(AppliedDwmState::None);
-
     let is_settings_window = window.label() == crate::window_manager::SETTINGS_WINDOW_LABEL;
 
-    let desired = if !is_settings_window || matches!(backdrop, BackdropEffect::Transparent) || blur_intensity == 0 {
+    let desired = if is_settings_window {
+        if matches!(backdrop, BackdropEffect::Transparent) || blur_intensity == 0 {
+            AppliedDwmState::None
+        } else {
+            let (r, g, b) = parse_hex_rgb(tint_color);
+            let alpha = ((tint_opacity.min(100) as f32 / 100.0) * 210.0)
+                .round()
+                .clamp(12.0, 210.0) as u8;
+            AppliedDwmState::AcrylicBlur(pack_abgr(r, g, b, alpha))
+        }
+    } else if blur_intensity == 0 {
         AppliedDwmState::None
+    } else if matches!(backdrop, BackdropEffect::Transparent) && blur_intensity <= 50 {
+        AppliedDwmState::BlurBehind
     } else {
-        let (r, g, b) = parse_hex_rgb(tint_color);
-        let alpha = ((tint_opacity.min(100) as f32 / 100.0) * 210.0)
-            .round()
-            .clamp(12.0, 210.0) as u8;
-        AppliedDwmState::AcrylicBlur(pack_abgr(r, g, b, alpha))
+        // 透明(>50%) 与 亚克力(>0%) 采用 DWM Acrylic 实时模糊；
+        // ABGR alpha 固定为 1，实际底色与不透明度由 WebView2 CSS 平滑渲染以避免拖动滑块闪烁
+        AppliedDwmState::AcrylicBlur(pack_abgr(0, 0, 0, 1))
     };
 
-    if desired == prev {
-        return;
-    }
-
-    unsafe {
-        match desired {
-            AppliedDwmState::None => clear_all_dwm_effects(raw_hwnd),
-            AppliedDwmState::AcrylicBlur(abgr) => set_accent_policy(raw_hwnd, 4, 2, abgr),
-        }
-    }
-
     if let Ok(mut map) = applied_map().lock() {
-        map.insert(key, desired);
+        let entry = map.entry(key).or_default();
+        entry.configured = desired;
     }
+    sync_window_blur_state(key);
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -228,13 +372,7 @@ pub fn clear_for_drag(window: &WebviewWindow) -> Result<(), String> {
             #[cfg(target_os = "windows")]
             {
                 if let Ok(h) = win_clone.hwnd() {
-                    let hwnd = HWND(h.0 as *mut c_void);
-                    unsafe {
-                        clear_all_dwm_effects(hwnd);
-                    }
-                    if let Ok(mut map) = applied_map().lock() {
-                        map.insert(hwnd.0 as isize, AppliedDwmState::None);
-                    }
+                    set_drag_mode_on_main_thread(h.0 as isize, true);
                 }
             }
         })

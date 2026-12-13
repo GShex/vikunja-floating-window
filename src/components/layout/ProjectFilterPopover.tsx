@@ -22,6 +22,7 @@ interface ProjectFilterPopoverProps {
   standaloneWindow?: boolean;
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
+  defaultTaskColor?: string;
   widget: WidgetInstanceConfig;
   weatherGlobalEnabled?: boolean;
   quickAddOpenDetails?: boolean;
@@ -68,6 +69,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
   standaloneWindow = false,
   projects,
   projectColors = {},
+  defaultTaskColor,
   widget,
   weatherGlobalEnabled = true,
   quickAddOpenDetails = false,
@@ -79,6 +81,9 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
 }) => {
   const tree = useMemo(() => buildProjectTree(projects), [projects]);
   const [editingColorProjectId, setEditingColorProjectId] = useState<number | null>(null);
+  const customColorCount = Object.values(projectColors).filter((v) =>
+    Boolean(normalizeHexColor(v)),
+  ).length;
   const isAll = widget.selectedProjectIds === 'ALL';
   const widgetWeatherChecked = weatherGlobalEnabled && (widget.showWeather ?? true);
 
@@ -142,19 +147,35 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
           <FolderKanban className="h-3.5 w-3.5 accent-text" />
           项目筛选与配色
         </span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-slate-400 hover:bg-white/10 hover:text-white"
-        >
-          {standaloneWindow ? <X className="h-3.5 w-3.5" /> : '完成'}
-        </button>
+        <div className="flex items-center gap-1">
+          {customColorCount > 0 && onUpdateProjectColors && (
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateProjectColors({});
+                setEditingColorProjectId(null);
+              }}
+              className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10 hover:text-white"
+              title="清除所有项目独立配色，恢复跟随默认横条色"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              全部默认
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            {standaloneWindow ? <X className="h-3.5 w-3.5" /> : '完成'}
+          </button>
+        </div>
       </div>
 
       {/* 全部项目快捷选项 */}
       <button
         type="button"
-        onClick={() => onUpdateWidget({ ...widget, selectedProjectIds: 'ALL' })}
+        onClick={() => onUpdateWidget({ ...widget, selectedProjectIds: isAll ? [] : 'ALL' })}
         className={`mb-1 flex w-full shrink-0 items-center justify-between rounded-md border px-2 py-1.5 text-left transition ${
           isAll ? 'accent-soft-active' : 'border-transparent hover:bg-white/10'
         }`}
@@ -176,8 +197,11 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
               (Array.isArray(widget.selectedProjectIds) &&
                 widget.selectedProjectIds.includes(project.id));
             const customHex = normalizeHexColor(projectColors[String(project.id)]);
+            const serverHex = normalizeHexColor(project.hex_color);
             const displayColor =
-              resolveProjectColor(project, projectColors) || 'var(--widget-accent)';
+              resolveProjectColor(project, projectColors, defaultTaskColor) ||
+              defaultTaskColor ||
+              'var(--widget-accent)';
             const isColorOpen = editingColorProjectId === project.id;
 
             return (
@@ -195,9 +219,17 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                     className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition ${
                       isColorOpen
                         ? 'scale-110 border-white/80'
-                        : 'border-white/25 hover:scale-110 hover:border-white/70'
+                        : customHex
+                          ? 'border-white/75 hover:scale-110'
+                          : 'border-white/25 hover:scale-110 hover:border-white/70'
                     }`}
-                    title="点击设置此项目的待办条颜色"
+                    title={
+                      customHex
+                        ? '已设独立配色（点击修改或恢复默认）'
+                        : serverHex
+                          ? 'Vikunja 项目原色（点击自定义覆盖）'
+                          : '跟随外观默认横条色（点击单独配色）'
+                    }
                   >
                     <span
                       className="h-2.5 w-2.5 rounded-full"
@@ -210,7 +242,14 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                     onClick={() => toggleProject(project.id)}
                     className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
                   >
-                    <span className="truncate">{project.title}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate">{project.title}</span>
+                      {customHex && (
+                        <span className="shrink-0 rounded bg-white/10 px-1 py-0.2 text-[9px] text-slate-300">
+                          自定
+                        </span>
+                      )}
+                    </span>
                     <span
                       className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
                         checked
@@ -251,7 +290,12 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                         +
                         <input
                           type="color"
-                          value={customHex || normalizeHexColor(project.hex_color) || '#F4C2D7'}
+                          value={
+                            customHex ||
+                            normalizeHexColor(project.hex_color) ||
+                            normalizeHexColor(defaultTaskColor) ||
+                            '#F4C2D7'
+                          }
                           onChange={(e) => setProjectColor(project.id, e.target.value)}
                           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                         />
@@ -267,7 +311,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                           title="恢复默认颜色"
                         >
                           <RotateCcw className="h-2.5 w-2.5" />
-                          默认
+                          跟随默认
                         </button>
                       )}
                     </div>
@@ -314,17 +358,19 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
               className="h-3.5 w-3.5 cursor-pointer"
             />
           </label>
-          <label className="flex cursor-pointer items-center justify-between rounded px-1 py-0.5 hover:bg-white/5">
-            <span className="text-[11px]">显示农历与休班</span>
-            <input
-              type="checkbox"
-              checked={widget.showChineseCalendar}
-              onChange={(e) =>
-                onUpdateWidget({ ...widget, showChineseCalendar: e.target.checked })
-              }
-              className="h-3.5 w-3.5 cursor-pointer"
-            />
-          </label>
+          {widget.viewMode !== 'today' && (
+            <label className="flex cursor-pointer items-center justify-between rounded px-1 py-0.5 hover:bg-white/5">
+              <span className="text-[11px]">显示农历与休班</span>
+              <input
+                type="checkbox"
+                checked={widget.showChineseCalendar}
+                onChange={(e) =>
+                  onUpdateWidget({ ...widget, showChineseCalendar: e.target.checked })
+                }
+                className="h-3.5 w-3.5 cursor-pointer"
+              />
+            </label>
+          )}
           <label className="flex cursor-pointer items-center justify-between rounded px-1 py-0.5 hover:bg-white/5">
             <span className="text-[11px]">显示天气</span>
             <input

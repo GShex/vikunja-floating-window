@@ -39,6 +39,16 @@ export function toDateKey(d: Date | dayjs.Dayjs): string {
   return dayjs(d).format('YYYY-MM-DD');
 }
 
+export function getWeekStartDayjs(
+  date: Date | dayjs.Dayjs,
+  weekStartDay: 'monday' | 'sunday' = 'monday',
+): dayjs.Dayjs {
+  const d = dayjs(date).startOf('day');
+  const dow = d.day(); // 0 = 周日 .. 6 = 周六
+  const offset = weekStartDay === 'sunday' ? dow : (dow + 6) % 7;
+  return d.subtract(offset, 'day');
+}
+
 export function resolveProjectColor(
   project: VikunjaProject | undefined,
   projectColors?: Record<string, string>,

@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   DndContext,
@@ -13,15 +13,19 @@ import {
 } from '@dnd-kit/core';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
-import { X } from 'lucide-react';
+import { EyeOff, X } from 'lucide-react';
 import {
   DEFAULT_GENERAL_CONFIG,
+  DEFAULT_NOTIFICATION_CONFIG,
   DEFAULT_THEME,
   DEFAULT_WEATHER_CONFIG,
   DockStatePayload,
   GeneralConfig,
+  NotificationConfig,
   PersistedLayoutState,
+  ReminderAlertPayload,
   WeatherConfig,
+  WeekStartDay,
   resolveEffectiveTheme,
   WidgetInstanceConfig,
   WidgetThemeConfig,
@@ -42,17 +46,25 @@ import {
 } from './services/syncEngine';
 import { initHolidaySubscriptionBridge } from './services/holidaySubscription';
 import { initWeatherBridge, refreshWeather, setLiveWeatherConfig } from './services/weatherService';
+import { initUpdateBridge } from './services/updateService';
 import {
   filterTasksForWidget,
   getTaskFontOpticalStyle,
   getTaskSpanRange,
+  getWeekStartDayjs,
+  resolveProjectColor,
   resolveTaskBarStyle,
   resolveTaskColor,
 } from './utils/calendarGrid';
 import { AppearanceModal } from './components/modals/AppearanceModal';
 import { AuthModal } from './components/modals/AuthModal';
 import { GeneralSettingsModal } from './components/modals/GeneralSettingsModal';
+import { NotificationSettingsModal } from './components/modals/NotificationSettingsModal';
+import { ReminderPopupWindow } from './components/modals/ReminderPopupWindow';
 import { WidgetHeader } from './components/layout/WidgetHeader';
+import { HeaderMenuPopover } from './components/layout/HeaderMenuPopover';
+import { WeatherPopover } from './components/layout/WeatherPopover';
+import { PeriodPickerPopover } from './components/layout/PeriodPickerPopover';
 import { QuickAddBar } from './components/layout/QuickAddBar';
 import { ProjectFilterPopover } from './components/layout/ProjectFilterPopover';
 import { WallpaperBlurBackdrop } from './components/layout/WallpaperBlurBackdrop';
@@ -89,6 +101,15 @@ function hexToRgbaString(hex: string, alphaPercent: number): string {
   const [r, g, b] = parseHexRgb(hex);
   const a = Math.max(0, Math.min(1, alphaPercent / 100));
   return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+}
+
+const DEFAULT_FONT_STACK =
+  "'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif";
+
+function buildFontFamilyCss(custom?: string): string {
+  const trimmed = (custom || '').trim().replace(/["']/g, '');
+  if (!trimmed) return DEFAULT_FONT_STACK;
+  return `'${trimmed}', ${DEFAULT_FONT_STACK}`;
 }
 
 function getQueryParams(): { windowLabel: string; tab: string } {
@@ -136,12 +157,72 @@ interface EditorWindowPayload {
   anchorY: number;
 }
 
+type FilterPopoverKind =
+  | 'filter'
+  | 'menu'
+  | 'weather'
+  | 'period'
+  | 'close_prompt'
+  | 'quickadd_project';
+
 interface FilterWindowPayload {
   sourceWidgetId: string;
+  kind?: FilterPopoverKind;
+  align?: 'left' | 'right';
+  anchorLeftX?: number;
   anchorRightX: number;
   anchorBottomY: number;
   anchorTopY: number;
+  isCompactHeader?: boolean;
+  hasSnappedNeighbor?: boolean;
+  anchorDateIso?: string | null;
+  widgetCount?: number;
 }
+
+interface PeriodActionEvent {
+  widgetId: string;
+  action: 'select' | 'today';
+  dateIso?: string;
+}
+
+interface ShowToastEvent {
+  widgetId: string;
+  message: string;
+}
+
+const AutoSizingPopoverShell: React.FC<{
+  resetKey: string;
+  children: React.ReactNode;
+}> = ({ resetKey, children }) => {
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    let raf = 0;
+    const report = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height + 2);
+      if (h >= 44) {
+        invoke('resize_filter_popover', { height: h }).catch(() => {});
+      }
+    };
+    report();
+    const ro = new ResizeObserver(() => {
+      if (raf) window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(report);
+    });
+    ro.observe(el);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [resetKey]);
+
+  return (
+    <div className="widget-glass-popover widget-scroll-hairline h-full w-full overflow-y-auto rounded-xl">
+      <div ref={contentRef}>{children}</div>
+    </div>
+  );
+};
 
 async function computeLogicalAnchor(el: HTMLElement): Promise<{
   anchorRightX: number;
@@ -165,11 +246,21 @@ async function computeLogicalAnchor(el: HTMLElement): Promise<{
   }
 }
 
+type SettingsTabId = 'appearance' | 'general' | 'notifications' | 'auth';
+
+function normalizeSettingsTab(raw?: string | null): SettingsTabId {
+  if (raw === 'auth') return 'auth';
+  if (raw === 'general') return 'general';
+  if (raw === 'notifications') return 'notifications';
+  return 'appearance';
+}
+
 export const App: React.FC = () => {
   const { windowLabel, tab: initialTab } = useMemo(() => getQueryParams(), []);
   const isSettingsWindow = windowLabel === 'vikunja-settings';
   const isEditorWindow = windowLabel === 'vikunja-task-editor';
   const isFilterWindow = windowLabel === 'vikunja-filter-popover';
+  const isReminderWindow = windowLabel === 'vikunja-reminder-popup';
 
   const [layout, setLayout] = useState<PersistedLayoutState>({
     globalTheme: DEFAULT_THEME,
@@ -179,13 +270,15 @@ export const App: React.FC = () => {
     editorTitleWrap: true,
     weatherConfig: DEFAULT_WEATHER_CONFIG,
     generalConfig: DEFAULT_GENERAL_CONFIG,
+    notificationConfig: DEFAULT_NOTIFICATION_CONFIG,
     projectColors: {},
   });
-  const [settingsTab, setSettingsTab] = useState<'appearance' | 'general' | 'auth'>(
-    initialTab === 'auth' ? 'auth' : initialTab === 'general' ? 'general' : 'appearance',
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>(() =>
+    normalizeSettingsTab(initialTab),
   );
   const [settingsTargetWidgetId, setSettingsTargetWidgetId] = useState<string | null>(null);
-  const [filterSourceWidgetId, setFilterSourceWidgetId] = useState<string | null>(null);
+  const [filterContext, setFilterContext] = useState<FilterWindowPayload | null>(null);
+  const [activeReminders, setActiveReminders] = useState<ReminderAlertPayload[]>([]);
   const [dockState, setDockState] = useState<DockStatePayload>({
     widgetId: windowLabel,
     edge: null,
@@ -203,6 +296,7 @@ export const App: React.FC = () => {
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [editorTarget, setEditorTarget] = useState<TaskEditorTarget | null>(null);
   const [draggingTask, setDraggingTask] = useState<VikunjaTask | null>(null);
+  const [draggingSize, setDraggingSize] = useState<{ width: number; height: number } | null>(null);
 
   const snapshot = useSyncStore((s) => s.snapshot);
   const authMeta = useSyncStore((s) => s.authMeta);
@@ -222,6 +316,10 @@ export const App: React.FC = () => {
     () => layout.generalConfig || DEFAULT_GENERAL_CONFIG,
     [layout.generalConfig],
   );
+  const notificationConfig = useMemo(
+    () => layout.notificationConfig || DEFAULT_NOTIFICATION_CONFIG,
+    [layout.notificationConfig],
+  );
   const projectColors = useMemo(
     () => layout.projectColors || {},
     [layout.projectColors],
@@ -234,25 +332,41 @@ export const App: React.FC = () => {
     let cleanupSync: (() => void) | undefined;
     let cleanupHoliday: (() => void) | undefined;
     let cleanupWeather: (() => void) | undefined;
+    let cleanupUpdate: (() => void) | undefined;
+    const isAuxPopoverWindow = isEditorWindow || isFilterWindow || isReminderWindow;
+    const isWidgetWindow = !isSettingsWindow && !isAuxPopoverWindow;
+
     initSyncBridge(windowLabel)
-      .then((fn) => {
+      .then((fn): Promise<[(() => void) | undefined, (() => void) | undefined, (() => void) | undefined]> => {
         cleanupSync = fn;
+        if (isEditorWindow || isReminderWindow) {
+          return Promise.resolve([undefined, undefined, undefined]);
+        }
+        if (isFilterWindow) {
+          return Promise.all([
+            Promise.resolve(undefined),
+            initWeatherBridge(false),
+            Promise.resolve(undefined),
+          ]);
+        }
         const leader = useSyncStore.getState().isLeader;
         return Promise.all([
           initHolidaySubscriptionBridge(leader),
           initWeatherBridge(leader),
+          initUpdateBridge(leader),
         ]);
       })
-      .then(([hFn, wFn]) => {
+      .then(([hFn, wFn, uFn]) => {
         cleanupHoliday = hFn;
         cleanupWeather = wFn;
+        cleanupUpdate = uFn;
       })
       .catch(console.error);
 
     invoke<PersistedLayoutState>('get_layout_state')
       .then((data) => {
         setLayout(data);
-        if (data?.weatherConfig) {
+        if (!isEditorWindow && !isReminderWindow && data?.weatherConfig) {
           setLiveWeatherConfig(data.weatherConfig);
         }
       })
@@ -261,9 +375,7 @@ export const App: React.FC = () => {
     if (isSettingsWindow) {
       invoke<SettingsContextPayload>('get_settings_context')
         .then((ctx) => {
-          setSettingsTab(
-            ctx.tab === 'auth' ? 'auth' : ctx.tab === 'general' ? 'general' : 'appearance',
-          );
+          setSettingsTab(normalizeSettingsTab(ctx.tab));
           setSettingsTargetWidgetId(ctx.targetWidgetId ?? null);
         })
         .catch(console.error);
@@ -288,22 +400,51 @@ export const App: React.FC = () => {
     if (isFilterWindow) {
       invoke<FilterWindowPayload | null>('get_filter_context')
         .then((ctx) => {
-          if (ctx) setFilterSourceWidgetId(ctx.sourceWidgetId);
+          if (ctx) setFilterContext(ctx);
+        })
+        .catch(console.error);
+    }
+
+    if (isReminderWindow) {
+      invoke<ReminderAlertPayload[]>('get_active_reminders')
+        .then((list) => {
+          if (Array.isArray(list)) setActiveReminders(list);
         })
         .catch(console.error);
     }
 
     const unlistenLayout = listen<PersistedLayoutState>('widget:layout-updated', (event) => {
       setLayout(event.payload);
-      if (event.payload?.weatherConfig) {
+      if (!isEditorWindow && !isReminderWindow && event.payload?.weatherConfig) {
         setLiveWeatherConfig(event.payload.weatherConfig);
       }
     });
-    const unlistenDock = listen<DockStatePayload>('widget:dock-state', (event) => {
-      if (event.payload.widgetId === windowLabel) {
-        setDockState(event.payload);
-      }
-    });
+    const unlistenDock = isWidgetWindow
+      ? listen<DockStatePayload>('widget:dock-state', (event) => {
+          if (event.payload.widgetId === windowLabel) {
+            setDockState(event.payload);
+          }
+        })
+      : null;
+    const unlistenPeriodAction = isWidgetWindow
+      ? listen<PeriodActionEvent>('widget:period-action', (event) => {
+          if (event.payload.widgetId !== windowLabel) return;
+          if (event.payload.action === 'today') {
+            setAnchorDate(new Date());
+            setSelectedDateKey(null);
+          } else if (event.payload.action === 'select' && event.payload.dateIso) {
+            setAnchorDate(new Date(event.payload.dateIso));
+            setSelectedDateKey(null);
+          }
+        })
+      : null;
+    const unlistenToastEvent = isWidgetWindow
+      ? listen<ShowToastEvent>('widget:show-toast', (event) => {
+          if (event.payload.widgetId === windowLabel && event.payload.message) {
+            showSyncToast(event.payload.message);
+          }
+        })
+      : null;
     const unlistenEditor = listen<EditorWindowPayload>('editor:open-target', (event) => {
       if (!isEditorWindow) return;
       const ctx = event.payload;
@@ -318,17 +459,22 @@ export const App: React.FC = () => {
     });
     const unlistenFilter = listen<FilterWindowPayload>('filter:open-target', (event) => {
       if (!isFilterWindow) return;
-      setFilterSourceWidgetId(event.payload.sourceWidgetId);
+      setFilterContext(event.payload);
     });
+    const unlistenReminder = isReminderWindow
+      ? listen<ReminderAlertPayload[]>('reminder:alerts-updated', (event) => {
+          if (Array.isArray(event.payload)) {
+            setActiveReminders(event.payload);
+          }
+        })
+      : null;
     const unlistenTab = listen<SettingsContextPayload | string>(
       'settings:switch-tab',
       (event) => {
-        const normalizeTab = (raw: string) =>
-          raw === 'auth' ? 'auth' : raw === 'general' ? 'general' : 'appearance';
         if (typeof event.payload === 'string') {
-          setSettingsTab(normalizeTab(event.payload));
+          setSettingsTab(normalizeSettingsTab(event.payload));
         } else {
-          setSettingsTab(normalizeTab(event.payload.tab));
+          setSettingsTab(normalizeSettingsTab(event.payload.tab));
           if (event.payload.targetWidgetId !== undefined) {
             setSettingsTargetWidgetId(event.payload.targetWidgetId ?? null);
           }
@@ -340,13 +486,17 @@ export const App: React.FC = () => {
       cleanupSync?.();
       cleanupHoliday?.();
       cleanupWeather?.();
+      cleanupUpdate?.();
       unlistenLayout.then((fn) => fn());
-      unlistenDock.then((fn) => fn());
+      unlistenDock?.then((fn) => fn());
+      unlistenPeriodAction?.then((fn) => fn());
+      unlistenToastEvent?.then((fn) => fn());
       unlistenEditor.then((fn) => fn());
       unlistenFilter.then((fn) => fn());
+      unlistenReminder?.then((fn) => fn());
       unlistenTab.then((fn) => fn());
     };
-  }, [isSettingsWindow, isEditorWindow, isFilterWindow, windowLabel]);
+  }, [isSettingsWindow, isEditorWindow, isFilterWindow, isReminderWindow, windowLabel]);
 
   const currentWidget = useMemo(
     () => layout.widgets.find((w) => w.id === windowLabel) || null,
@@ -362,12 +512,18 @@ export const App: React.FC = () => {
     const root = document.documentElement;
     const scale = (effectiveTheme.fontScale || 100) / 100;
     root.style.fontSize =
-      isSettingsWindow || isEditorWindow || isFilterWindow
+      isSettingsWindow || isEditorWindow || isFilterWindow || isReminderWindow
         ? '16px'
         : `${(16 * scale).toFixed(2)}px`;
     root.style.setProperty('--widget-font-scale', String(scale));
     root.style.setProperty('--widget-date-font-size', `${effectiveTheme.dateFontSize || 12}px`);
     root.style.setProperty('--widget-task-font-size', `${effectiveTheme.taskFontSize || 11}px`);
+    const calendarFontCss = buildFontFamilyCss(effectiveTheme.calendarFontFamily);
+    const taskFontCss = (effectiveTheme.taskFontFamily || '').trim()
+      ? buildFontFamilyCss(effectiveTheme.taskFontFamily)
+      : calendarFontCss;
+    root.style.setProperty('--widget-calendar-font', calendarFontCss);
+    root.style.setProperty('--widget-task-font', taskFontCss);
     root.style.setProperty('--widget-text-color', effectiveTheme.textColor);
     root.style.setProperty(
       '--widget-text-shadow',
@@ -393,7 +549,9 @@ export const App: React.FC = () => {
 
     // 动态计算全局主题强调色派生变量（同步按钮、徽标、节气文字、项目圆点）
     const accentTheme =
-      isSettingsWindow || isEditorWindow || isFilterWindow ? layout.globalTheme : effectiveTheme;
+      isSettingsWindow || isEditorWindow || isFilterWindow || isReminderWindow
+        ? layout.globalTheme
+        : effectiveTheme;
     const [ar, ag, ab] = parseHexRgb(accentTheme.accentColor || '#F4C2D7');
     const luma = 0.2126 * ar + 0.7152 * ag + 0.0722 * ab;
     root.style.setProperty('--widget-accent', accentTheme.accentColor || '#F4C2D7');
@@ -409,7 +567,7 @@ export const App: React.FC = () => {
         ? hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity)
         : hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity * 0.88);
     root.style.setProperty('--widget-bg-rgba', bgRgba);
-  }, [effectiveTheme, isSettingsWindow, isEditorWindow, isFilterWindow, layout.globalTheme]);
+  }, [effectiveTheme, isSettingsWindow, isEditorWindow, isFilterWindow, isReminderWindow, layout.globalTheme]);
 
   const filteredTasks = useMemo(() => {
     if (!currentWidget) return snapshot.tasks;
@@ -420,20 +578,25 @@ export const App: React.FC = () => {
     );
   }, [snapshot.tasks, currentWidget]);
 
+  const weekStartDay: WeekStartDay =
+    generalConfig.weekStartDay === 'sunday' ? 'sunday' : 'monday';
+
   const periodTitle = useMemo(() => {
     const d = dayjs(anchorDate);
     if (currentWidget?.viewMode === 'week') {
-      const start = d.startOf('isoWeek');
-      const end = d.endOf('isoWeek');
-      return `${d.format('YYYY年 M月')} · 第${d.isoWeek()}周 (${start.format('MM.DD')} - ${end.format('MM.DD')})`;
+      const start = getWeekStartDayjs(d, weekStartDay);
+      const end = start.add(6, 'day');
+      const weekNum = start.add(4, 'day').isoWeek();
+      return `${d.format('YYYY年 M月')} · 第${weekNum}周 (${start.format('MM.DD')} - ${end.format('MM.DD')})`;
     }
     if (currentWidget?.viewMode === 'today') {
       const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-      const now = dayjs();
-      return `今日待办 · ${now.format('M月D日')} ${weekdays[now.day()]}`;
+      const isViewingToday = d.isSame(dayjs(), 'day');
+      const dateStr = d.year() === dayjs().year() ? d.format('M月D日') : d.format('YYYY年M月D日');
+      return `${isViewingToday ? '今日待办' : '待办'} · ${dateStr} ${weekdays[d.day()]}`;
     }
     return d.format('YYYY年 M月');
-  }, [anchorDate, currentWidget?.viewMode]);
+  }, [anchorDate, currentWidget?.viewMode, weekStartDay]);
 
   const handlePreviewGlobalTheme = (theme: WidgetThemeConfig) => {
     invoke('preview_global_theme', { theme }).catch(console.error);
@@ -451,30 +614,10 @@ export const App: React.FC = () => {
     invoke('update_widget_config', { config: next }).catch(console.error);
   };
 
-  const handlePrevPeriod = () => {
-    const d = dayjs(anchorDate);
-    setAnchorDate(
-      (currentWidget?.viewMode === 'week' ? d.subtract(1, 'week') : d.subtract(1, 'month')).toDate(),
-    );
-  };
-
-  const handleNextPeriod = () => {
-    const d = dayjs(anchorDate);
-    setAnchorDate(
-      (currentWidget?.viewMode === 'week' ? d.add(1, 'week') : d.add(1, 'month')).toDate(),
-    );
-  };
-
-  const handleGoToday = () => {
-    const now = new Date();
-    setAnchorDate(now);
-    setSelectedDateKey(null);
-  };
-
   const handleQuickCreate = (title: string, projectId: number) => {
     const targetDay =
       currentWidget?.viewMode === 'today'
-        ? dayjs().format('YYYY-MM-DD')
+        ? dayjs(anchorDate).format('YYYY-MM-DD')
         : selectedDateKey || dayjs().format('YYYY-MM-DD');
     const dueTime =
       generalConfig.defaultDueTime && generalConfig.defaultDueTime !== '23:59'
@@ -531,6 +674,11 @@ export const App: React.FC = () => {
     invoke('update_general_config', { generalConfig: next }).catch(console.error);
   };
 
+  const handleUpdateNotificationConfig = (next: NotificationConfig) => {
+    setLayout((prev) => ({ ...prev, notificationConfig: next }));
+    invoke('update_notification_config', { notificationConfig: next }).catch(console.error);
+  };
+
   const handleUpdateProjectColors = (next: Record<string, string>) => {
     setLayout((prev) => ({ ...prev, projectColors: next }));
     invoke('update_project_colors', { projectColors: next }).catch(console.error);
@@ -548,6 +696,12 @@ export const App: React.FC = () => {
     } else {
       showSyncToast(enabled ? '已开启贴边自动隐藏' : '已关闭贴边自动隐藏');
     }
+  };
+
+  const handleToggleWidgetPinned = (nextPinned: boolean) => {
+    if (!currentWidget) return;
+    handleUpdateWidget({ ...currentWidget, pinnedToDesktop: nextPinned });
+    showSyncToast(nextPinned ? '已锁定到桌面' : '已解锁窗口');
   };
 
   const isBound = Boolean(currentWidget?.snapGroupId);
@@ -587,7 +741,7 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    if (isSettingsWindow || isEditorWindow || isFilterWindow) return;
+    if (isSettingsWindow || isEditorWindow || isFilterWindow || isReminderWindow) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && selectedDateKey !== null) {
         setSelectedDateKey(null);
@@ -595,7 +749,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isSettingsWindow, isEditorWindow, isFilterWindow, selectedDateKey]);
+  }, [isSettingsWindow, isEditorWindow, isFilterWindow, isReminderWindow, selectedDateKey]);
 
   const handleExpandCreate = async (
     draftTitle: string,
@@ -608,7 +762,7 @@ export const App: React.FC = () => {
     }
     const targetDate =
       currentWidget?.viewMode === 'today'
-        ? dayjs().format('YYYY-MM-DD')
+        ? dayjs(anchorDate).format('YYYY-MM-DD')
         : selectedDateKey || dayjs().format('YYYY-MM-DD');
     const anchor = await computeLogicalAnchor(anchorEl);
     invoke('open_task_editor', {
@@ -714,10 +868,17 @@ export const App: React.FC = () => {
   const handleDragStart = (event: DragStartEvent) => {
     const task = event.active.data.current?.task as VikunjaTask | undefined;
     if (task) setDraggingTask(task);
+    const init = event.active.rect.current.initial;
+    if (init && init.height > 0) {
+      setDraggingSize({ width: init.width, height: init.height });
+    } else {
+      setDraggingSize(null);
+    }
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
     setDraggingTask(null);
+    setDraggingSize(null);
     const { active, over } = event;
     if (!over) return;
     const targetDateKey = over.data.current?.dateKey as string | undefined;
@@ -750,14 +911,6 @@ export const App: React.FC = () => {
     optimisticUpdateTask(task.id, { due_date: nextDue }).catch(console.error);
     showSyncToast(`已改期至 ${dayjs(targetDateKey).format('MM-DD')}`);
   };
-
-  const settingsTargetWidget = useMemo(() => {
-    if (!isSettingsWindow) return null;
-    if (settingsTargetWidgetId) {
-      return layout.widgets.find((w) => w.id === settingsTargetWidgetId) || null;
-    }
-    return layout.widgets[0] || null;
-  }, [isSettingsWindow, layout.widgets, settingsTargetWidgetId]);
 
   if (isEditorWindow) {
     return (
@@ -792,16 +945,41 @@ export const App: React.FC = () => {
     );
   }
 
+  useEffect(() => {
+    if (!isFilterWindow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        invoke('close_filter_popover').catch(console.error);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFilterWindow]);
+
   if (isFilterWindow) {
     const filterTargetWidget =
-      layout.widgets.find((w) => w.id === filterSourceWidgetId) || layout.widgets[0] || null;
-    return (
-      <div className="h-full w-full p-0">
-        {filterTargetWidget && (
+      layout.widgets.find((w) => w.id === filterContext?.sourceWidgetId) ||
+      layout.widgets[0] ||
+      null;
+    const filterTheme = resolveEffectiveTheme(layout.globalTheme, filterTargetWidget);
+    const kind: FilterPopoverKind = filterContext?.kind || 'filter';
+    const closePopover = () => {
+      invoke('close_filter_popover').catch(console.error);
+    };
+    const defaultTaskColor = filterTheme.defaultTaskColor || filterTheme.accentColor;
+
+    if (!filterTargetWidget) {
+      return <div className="h-full w-full p-0" />;
+    }
+
+    if (kind === 'filter') {
+      return (
+        <div className="h-full w-full p-0">
           <ProjectFilterPopover
             standaloneWindow
             projects={snapshot.projects}
             projectColors={projectColors}
+            defaultTaskColor={defaultTaskColor}
             widget={filterTargetWidget}
             weatherGlobalEnabled={weatherConfig.enabled}
             quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
@@ -817,11 +995,267 @@ export const App: React.FC = () => {
               }
             }}
             onUpdateWidget={handleUpdateWidget}
-            onClose={() => {
-              invoke('close_filter_popover').catch(console.error);
-            }}
+            onClose={closePopover}
           />
-        )}
+        </div>
+      );
+    }
+
+    const resetKey = `${kind}:${filterTargetWidget.id}:${filterContext?.anchorDateIso || ''}:${
+      filterContext?.isCompactHeader ? '1' : '0'
+    }:${filterContext?.hasSnappedNeighbor ? '1' : '0'}`;
+
+    if (kind === 'weather') {
+      return (
+        <div className="h-full w-full p-0">
+          <AutoSizingPopoverShell resetKey={resetKey}>
+            <WeatherPopover
+              standaloneWindow
+              config={weatherConfig}
+              onUpdateConfig={handleUpdateWeatherConfig}
+              onHideWidgetWeather={() => {
+                handleUpdateWidget({ ...filterTargetWidget, showWeather: false });
+              }}
+              onClose={closePopover}
+            />
+          </AutoSizingPopoverShell>
+        </div>
+      );
+    }
+
+    if (kind === 'menu') {
+      return (
+        <div className="h-full w-full p-0">
+          <AutoSizingPopoverShell resetKey={resetKey}>
+            <HeaderMenuPopover
+              widget={filterTargetWidget}
+              isCompactHeader={Boolean(filterContext?.isCompactHeader)}
+              hasSnappedNeighbor={Boolean(filterContext?.hasSnappedNeighbor)}
+              globalEdgeHideEnabled={generalConfig.edgeHideEnabled}
+              onUpdateWidget={handleUpdateWidget}
+              onTogglePinned={(nextPinned) => {
+                handleUpdateWidget({ ...filterTargetWidget, pinnedToDesktop: nextPinned });
+                emit<ShowToastEvent>('widget:show-toast', {
+                  widgetId: filterTargetWidget.id,
+                  message: nextPinned ? '已锁定到桌面' : '已解锁窗口',
+                }).catch(() => {});
+              }}
+              onToggleWidgetEdgeHide={(enabled) => {
+                handleUpdateWidget({ ...filterTargetWidget, edgeHideEnabled: enabled });
+                if (enabled && !generalConfig.edgeHideEnabled) {
+                  handleUpdateGeneralConfig({ ...generalConfig, edgeHideEnabled: true });
+                }
+                emit<ShowToastEvent>('widget:show-toast', {
+                  widgetId: filterTargetWidget.id,
+                  message: filterTargetWidget.snapGroupId
+                    ? enabled
+                      ? '已同步开启绑定组贴边自动隐藏'
+                      : '已同步关闭绑定组贴边自动隐藏'
+                    : enabled
+                      ? '已开启贴边自动隐藏'
+                      : '已关闭贴边自动隐藏',
+                }).catch(() => {});
+              }}
+              onToggleSnapBind={() => {
+                if (filterTargetWidget.snapGroupId) {
+                  invoke('unbind_widget_group', { widgetId: filterTargetWidget.id })
+                    .then(() =>
+                      emit<ShowToastEvent>('widget:show-toast', {
+                        widgetId: filterTargetWidget.id,
+                        message: '已解除视图绑定',
+                      }),
+                    )
+                    .catch((err) =>
+                      emit<ShowToastEvent>('widget:show-toast', {
+                        widgetId: filterTargetWidget.id,
+                        message: String(err),
+                      }),
+                    );
+                } else {
+                  invoke<string[]>('bind_snapped_widgets', { widgetId: filterTargetWidget.id })
+                    .then(() =>
+                      emit<ShowToastEvent>('widget:show-toast', {
+                        widgetId: filterTargetWidget.id,
+                        message: '已绑定吸附视图，贴边隐藏将同步',
+                      }),
+                    )
+                    .catch((err) =>
+                      emit<ShowToastEvent>('widget:show-toast', {
+                        widgetId: filterTargetWidget.id,
+                        message: String(err),
+                      }),
+                    );
+                }
+              }}
+              onCreateWidget={(mode) => {
+                invoke('create_widget_window', { viewMode: mode }).catch(console.error);
+              }}
+              onOpenSettings={(tab) => {
+                invoke('open_settings', {
+                  tab,
+                  targetWidgetId: filterTargetWidget.id,
+                }).catch(console.error);
+              }}
+              onClose={closePopover}
+            />
+          </AutoSizingPopoverShell>
+        </div>
+      );
+    }
+
+    if (kind === 'period') {
+      const targetAnchor = filterContext?.anchorDateIso
+        ? new Date(filterContext.anchorDateIso)
+        : new Date();
+      return (
+        <div className="h-full w-full p-0">
+          <AutoSizingPopoverShell resetKey={resetKey}>
+            <PeriodPickerPopover
+              standaloneWindow
+              viewMode={filterTargetWidget.viewMode}
+              anchorDate={targetAnchor}
+              weekStartDay={weekStartDay}
+              onSelectDate={(nextDate) => {
+                emit<PeriodActionEvent>('widget:period-action', {
+                  widgetId: filterTargetWidget.id,
+                  action: 'select',
+                  dateIso: nextDate.toISOString(),
+                }).catch(() => {});
+              }}
+              onGoToday={() => {
+                emit<PeriodActionEvent>('widget:period-action', {
+                  widgetId: filterTargetWidget.id,
+                  action: 'today',
+                }).catch(() => {});
+              }}
+              onClose={closePopover}
+            />
+          </AutoSizingPopoverShell>
+        </div>
+      );
+    }
+
+    if (kind === 'close_prompt') {
+      return (
+        <div className="h-full w-full p-0">
+          <AutoSizingPopoverShell resetKey={resetKey}>
+            <div className="w-full p-1.5 text-xs text-slate-100 select-none">
+              <button
+                type="button"
+                onClick={() => {
+                  closePopover();
+                  invoke('hide_widget_window', { widgetId: filterTargetWidget.id }).catch(
+                    console.error,
+                  );
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 hover:bg-white/10"
+              >
+                <EyeOff className="h-3.5 w-3.5 text-slate-300" /> 仅隐藏到托盘
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closePopover();
+                  invoke('close_widget_window', { widgetId: filterTargetWidget.id }).catch(
+                    console.error,
+                  );
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-rose-300 hover:bg-rose-500/20"
+              >
+                <X className="h-3.5 w-3.5" /> 彻底关闭此浮窗
+              </button>
+            </div>
+          </AutoSizingPopoverShell>
+        </div>
+      );
+    }
+
+    const activeProjects = snapshot.projects.filter((p) => !p.is_archived);
+    const defaultProjId = pickDefaultProjectId(
+      snapshot.projects,
+      filterTargetWidget.defaultCreateProjectId ?? null,
+    );
+    return (
+      <div className="h-full w-full p-0">
+        <AutoSizingPopoverShell resetKey={resetKey}>
+          <div className="w-full p-1.5 text-xs text-slate-100 select-none">
+            {activeProjects.length === 0 ? (
+              <div className="px-2 py-2 text-center text-[11px] text-slate-400">暂无可用项目</div>
+            ) : (
+              activeProjects.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    handleUpdateWidget({
+                      ...filterTargetWidget,
+                      defaultCreateProjectId: p.id,
+                    });
+                    closePopover();
+                  }}
+                  className={`flex w-full items-center gap-2 rounded border px-2 py-1 text-left hover:bg-white/10 ${
+                    p.id === defaultProjId ? 'accent-soft-active' : 'border-transparent'
+                  }`}
+                >
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor:
+                        resolveProjectColor(p, projectColors, defaultTaskColor) ||
+                        defaultTaskColor ||
+                        'var(--widget-accent)',
+                    }}
+                  />
+                  <span className="truncate">{p.title}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </AutoSizingPopoverShell>
+      </div>
+    );
+  }
+
+  if (isReminderWindow) {
+    return (
+      <div className="h-full w-full p-0">
+        <ReminderPopupWindow
+          alerts={activeReminders}
+          notificationConfig={notificationConfig}
+          tasks={snapshot.tasks}
+          projects={snapshot.projects}
+          projectColors={projectColors}
+          defaultTaskColor={layout.globalTheme.defaultTaskColor || layout.globalTheme.accentColor}
+          onDismiss={(alertKey) => {
+            invoke('dismiss_reminder_alert', { alertKey }).catch(console.error);
+          }}
+          onClearAll={() => {
+            invoke('clear_reminder_alerts').catch(console.error);
+          }}
+          onSnooze={(alertKey, minutes) => {
+            invoke('snooze_reminder_alert', { alertKey, snoozeMinutes: minutes }).catch(
+              console.error,
+            );
+          }}
+          onCompleteTask={(taskId, alertKey) => {
+            optimisticUpdateTask(taskId, { done: true }).catch(console.error);
+            invoke('dismiss_reminder_alert', { alertKey }).catch(console.error);
+          }}
+          onViewTask={(task, alertKey) => {
+            invoke('open_task_editor', {
+              payload: {
+                sourceWidgetId: layout.widgets[0]?.id || windowLabel,
+                mode: 'edit',
+                task,
+                defaultProjectId: task.project_id,
+                anchorRightX: 480,
+                anchorLeftX: 300,
+                anchorY: 160,
+              },
+            }).catch(console.error);
+            invoke('dismiss_reminder_alert', { alertKey }).catch(console.error);
+          }}
+        />
       </div>
     );
   }
@@ -843,7 +1277,9 @@ export const App: React.FC = () => {
                 ? '外观设置'
                 : settingsTab === 'general'
                   ? '常规设置'
-                  : '账号与同步'}
+                  : settingsTab === 'notifications'
+                    ? '通知设置'
+                    : '账号设置'}
             </span>
             <div className="flex rounded-md bg-white/5 p-0.5">
               <button
@@ -867,6 +1303,17 @@ export const App: React.FC = () => {
                 }`}
               >
                 常规
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsTab('notifications')}
+                className={`rounded border px-2.5 py-1 text-[11px] transition ${
+                  settingsTab === 'notifications'
+                    ? 'accent-soft-active'
+                    : 'border-transparent text-slate-400 hover:text-white'
+                }`}
+              >
+                通知
               </button>
               <button
                 type="button"
@@ -894,11 +1341,11 @@ export const App: React.FC = () => {
           {settingsTab === 'appearance' ? (
             <AppearanceModal
               globalTheme={layout.globalTheme}
-              widget={settingsTargetWidget}
+              targetWidgetId={settingsTargetWidgetId}
               widgets={layout.widgets}
               customPresets={layout.customPresets || []}
-              weatherConfig={weatherConfig}
-              onUpdateWeatherConfig={handleUpdateWeatherConfig}
+              projectColors={projectColors}
+              onResetProjectColors={() => handleUpdateProjectColors({})}
               onPreviewGlobalTheme={handlePreviewGlobalTheme}
               onUpdateGlobalTheme={handleUpdateGlobalTheme}
               onPreviewWidget={handlePreviewWidget}
@@ -907,13 +1354,22 @@ export const App: React.FC = () => {
           ) : settingsTab === 'general' ? (
             <GeneralSettingsModal
               generalConfig={generalConfig}
-              defaultReminderOffsets={layout.defaultReminderOffsets || []}
+              widgets={layout.widgets}
+              weatherConfig={weatherConfig}
               editorWidth={editorWidth}
               editorHeight={editorHeight}
               editorTitleWrap={editorTitleWrap}
               onUpdateGeneralConfig={handleUpdateGeneralConfig}
-              onUpdateDefaultReminders={handleSaveDefaultReminders}
+              onUpdateWeatherConfig={handleUpdateWeatherConfig}
+              onUpdateWidget={handleUpdateWidget}
               onUpdateEditorPrefs={handleUpdateEditorPrefs}
+            />
+          ) : settingsTab === 'notifications' ? (
+            <NotificationSettingsModal
+              notificationConfig={notificationConfig}
+              defaultReminderOffsets={layout.defaultReminderOffsets || []}
+              onUpdateNotificationConfig={handleUpdateNotificationConfig}
+              onUpdateDefaultReminders={handleSaveDefaultReminders}
             />
           ) : (
             <AuthModal />
@@ -1005,7 +1461,11 @@ export const App: React.FC = () => {
       }`}
       style={{
         transition: 'none',
-        borderRadius: isCollapsedDock ? '0px' : undefined,
+        borderRadius: isCollapsedDock
+          ? '0px'
+          : effectiveTheme.blurIntensity > 0
+            ? '8px'
+            : undefined,
         boxShadow: isCollapsedDock
           ? 'none'
           : !pinned
@@ -1078,34 +1538,25 @@ export const App: React.FC = () => {
         widget={currentWidget}
         widgetCount={layout.widgets.length}
         periodTitle={periodTitle}
-        weatherConfig={weatherConfig}
+        anchorDate={anchorDate}
         showWeather={widgetShowWeather}
         globalEdgeHideEnabled={generalConfig.edgeHideEnabled}
         isBound={isBound}
         hasSnappedNeighbor={hasSnappedNeighbor}
         onToggleSnapBind={handleToggleSnapBind}
         onToggleWidgetEdgeHide={handleToggleWidgetEdgeHide}
-        onHideWidgetWeather={() => {
-          if (currentWidget) {
-            handleUpdateWidget({ ...currentWidget, showWeather: false });
-          }
-        }}
-        onUpdateWeatherConfig={handleUpdateWeatherConfig}
-        onPrevPeriod={handlePrevPeriod}
-        onNextPeriod={handleNextPeriod}
-        onGoToday={handleGoToday}
-        onUpdateWidget={handleUpdateWidget}
+        onTogglePinned={handleToggleWidgetPinned}
       />
 
       <QuickAddBar
         windowLabel={windowLabel}
         projects={snapshot.projects}
         projectColors={projectColors}
+        defaultTaskColor={effectiveTheme.defaultTaskColor || effectiveTheme.accentColor}
         widget={currentWidget}
         quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
         onQuickCreate={handleQuickCreate}
         onExpandCreate={handleExpandCreate}
-        onUpdateWidget={handleUpdateWidget}
       />
 
       {!authMeta.loggedIn && (
@@ -1129,6 +1580,10 @@ export const App: React.FC = () => {
         sensors={sensors}
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}
+        onDragCancel={() => {
+          setDraggingTask(null);
+          setDraggingSize(null);
+        }}
       >
         {viewMode === 'month' && (
           <MonthView
@@ -1152,6 +1607,7 @@ export const App: React.FC = () => {
         {viewMode === 'week' && (
           <WeekView
             anchorDate={anchorDate}
+            weekStartDay={weekStartDay}
             selectedDateKey={selectedDateKey}
             tasks={filteredTasks}
             projects={snapshot.projects}
@@ -1170,6 +1626,7 @@ export const App: React.FC = () => {
 
         {viewMode === 'today' && (
           <TodayView
+            anchorDate={anchorDate}
             tasks={filteredTasks}
             projects={snapshot.projects}
             projectColors={projectColors}
@@ -1204,9 +1661,15 @@ export const App: React.FC = () => {
                   color: textColor,
                   textShadow,
                   fontSize: `${dragFontSize}px`,
+                  height: draggingSize
+                    ? `${Math.round(draggingSize.height * 10) / 10}px`
+                    : `${dragFontSize + 6}px`,
+                  width: draggingSize
+                    ? `${Math.min(Math.max(draggingSize.width, 64), 240)}px`
+                    : undefined,
                   ...optical,
                 }}
-                className="widget-task-text max-w-[160px] truncate rounded px-2 py-0.5 shadow-lg"
+                className="widget-task-text flex max-w-[240px] items-center truncate rounded-[2px] px-1.5 leading-none shadow-lg"
               >
                 {draggingTask.title}
               </div>

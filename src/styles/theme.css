@@ -3,6 +3,9 @@
 @tailwind utilities;
 
 :root {
+  --widget-default-font: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+  --widget-calendar-font: var(--widget-default-font);
+  --widget-task-font: var(--widget-calendar-font);
   --widget-font-scale: 1;
   --widget-date-font-size: 12px;
   --widget-task-font-size: 11px;
@@ -31,7 +34,7 @@ body,
   padding: 0;
   background: transparent !important;
   overflow: hidden;
-  font-family: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+  font-family: var(--widget-default-font);
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -51,6 +54,7 @@ input[type='radio'] {
 .widget-shell {
   width: 100%;
   height: 100%;
+  font-family: var(--widget-calendar-font);
   color: var(--widget-text-color);
   text-shadow: var(--widget-text-shadow);
   font-size: calc(13px * var(--widget-font-scale));
@@ -58,6 +62,7 @@ input[type='radio'] {
 }
 
 .widget-glass-popover {
+  font-family: var(--widget-default-font);
   background: rgba(22, 26, 31, 0.96);
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
@@ -72,6 +77,7 @@ input[type='radio'] {
 }
 
 .widget-task-text {
+  font-family: var(--widget-task-font);
   text-rendering: geometricPrecision;
   -webkit-font-smoothing: antialiased;
 }
@@ -97,8 +103,8 @@ input[type='radio'] {
 }
 
 .widget-scroll::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 3px;
+  height: 3px;
 }
 
 .widget-scroll::-webkit-scrollbar-track {
@@ -112,4 +118,22 @@ input[type='radio'] {
 
 .widget-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.42);
+}
+
+.widget-scroll-hairline::-webkit-scrollbar {
+  width: 2px;
+  height: 2px;
+}
+
+.widget-scroll-hairline::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.widget-scroll-hairline::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+}
+
+.widget-scroll-hairline:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.5);
 }

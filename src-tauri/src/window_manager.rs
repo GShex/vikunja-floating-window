@@ -1,8 +1,9 @@
 use crate::desktop_embed::{
-    attach_to_desktop_on_main_thread, evaluate_window_edge_dock, find_snapped_widget_cluster,
-    is_foreground_owned_by, is_widget_busy_for_bounds, native_start_move_drag,
-    native_start_resize_drag, set_native_interaction_config, set_pinned_state,
-    set_widget_edge_hide, set_widget_edge_hide_only, set_widget_popup_open, set_widget_snap_group,
+    attach_to_desktop_on_main_thread, enumerate_system_fonts, evaluate_window_edge_dock,
+    find_snapped_widget_cluster, get_primary_work_area_logical, is_foreground_owned_by,
+    is_widget_busy_for_bounds, native_start_move_drag, native_start_resize_drag,
+    set_native_interaction_config, set_pinned_state, set_widget_edge_hide,
+    set_widget_edge_hide_only, set_widget_min_size, set_widget_popup_open, set_widget_snap_group,
     set_window_visibility_controlled, NativeInteractionConfig,
 };
 use crate::vibrancy::{apply_backdrop_on_main_thread, apply_backdrop, BackdropEffect};
@@ -10,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Size, WebviewUrl,
@@ -20,6 +22,60 @@ use tauri::{
 pub const SETTINGS_WINDOW_LABEL: &str = "vikunja-settings";
 pub const EDITOR_WINDOW_LABEL: &str = "vikunja-task-editor";
 pub const FILTER_WINDOW_LABEL: &str = "vikunja-filter-popover";
+pub const REMINDER_WINDOW_LABEL: &str = "vikunja-reminder-popup";
+
+static EDITOR_IDLE_SEQ: AtomicU64 = AtomicU64::new(0);
+static FILTER_IDLE_SEQ: AtomicU64 = AtomicU64::new(0);
+const AUX_WINDOW_IDLE_RECLAIM_SECS: u64 = 30;
+
+fn cancel_aux_window_reclaim(seq: &AtomicU64) {
+    seq.fetch_add(1, Ordering::SeqCst);
+}
+
+fn schedule_aux_window_reclaim(
+    app: AppHandle,
+    label: &'static str,
+    seq: &'static AtomicU64,
+) {
+    let token = seq.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(AUX_WINDOW_IDLE_RECLAIM_SECS)).await;
+        if seq.load(Ordering::SeqCst) != token {
+            return;
+        }
+        if let Some(win) = app.get_webview_window(label) {
+            if !win.is_visible().unwrap_or(false) {
+                let _ = win.close();
+            }
+        }
+    });
+}
+
+fn layout_has_any_blur(layout: &PersistedLayoutState) -> bool {
+    layout.widgets.iter().any(|w| {
+        let blur = if !w.use_global_theme {
+            w.custom_theme
+                .as_ref()
+                .and_then(|ov| ov.blur_intensity)
+                .unwrap_or(layout.global_theme.blur_intensity)
+        } else {
+            layout.global_theme.blur_intensity
+        };
+        blur > 0
+    })
+}
+
+fn prune_wallpaper_cache_if_unused(app: &AppHandle) {
+    let state = app.state::<WindowManagerState>();
+    let any_blur = state
+        .layout
+        .lock()
+        .map(|g| layout_has_any_blur(&g))
+        .unwrap_or(true);
+    if !any_blur {
+        crate::wallpaper::clear_wallpaper_cache(app);
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -64,6 +120,10 @@ pub struct WidgetThemeConfig {
     pub task_text_opacity: u8,
     #[serde(default)]
     pub task_text_color: String,
+    #[serde(default)]
+    pub calendar_font_family: String,
+    #[serde(default)]
+    pub task_font_family: String,
 }
 
 fn default_task_text_opacity() -> u8 {
@@ -114,6 +174,8 @@ impl Default for WidgetThemeConfig {
             work_badge_color: default_work_badge_color(),
             task_text_opacity: default_task_text_opacity(),
             task_text_color: String::new(),
+            calendar_font_family: String::new(),
+            task_font_family: String::new(),
         }
     }
 }
@@ -155,6 +217,10 @@ pub struct WidgetThemeOverride {
     pub task_text_opacity: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_text_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_font_family: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,6 +347,89 @@ fn default_create_trigger_mode() -> String {
     "click_selected".to_string()
 }
 
+fn default_week_start_day() -> String {
+    "monday".to_string()
+}
+
+fn default_delivery_mode() -> String {
+    "floating_popup".to_string()
+}
+
+fn default_popup_position() -> String {
+    "bottom_right".to_string()
+}
+
+fn default_quiet_hours_start() -> String {
+    "23:00".to_string()
+}
+
+fn default_quiet_hours_end() -> String {
+    "08:00".to_string()
+}
+
+fn default_snooze_minutes() -> u16 {
+    10
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationConfig {
+    #[serde(default = "default_visible")]
+    pub enabled: bool,
+    #[serde(default = "default_delivery_mode")]
+    pub delivery_mode: String,
+    #[serde(default = "default_popup_position")]
+    pub popup_position: String,
+    #[serde(default)]
+    pub auto_dismiss_sec: u16,
+    #[serde(default = "default_visible")]
+    pub show_dismiss_progress_bar: bool,
+    #[serde(default = "default_visible")]
+    pub sound_enabled: bool,
+    #[serde(default)]
+    pub notify_on_due_without_reminder: bool,
+    #[serde(default)]
+    pub quiet_hours_enabled: bool,
+    #[serde(default = "default_quiet_hours_start")]
+    pub quiet_hours_start: String,
+    #[serde(default = "default_quiet_hours_end")]
+    pub quiet_hours_end: String,
+    #[serde(default = "default_snooze_minutes")]
+    pub default_snooze_minutes: u16,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            delivery_mode: default_delivery_mode(),
+            popup_position: default_popup_position(),
+            auto_dismiss_sec: 0,
+            show_dismiss_progress_bar: true,
+            sound_enabled: true,
+            notify_on_due_without_reminder: false,
+            quiet_hours_enabled: false,
+            quiet_hours_start: default_quiet_hours_start(),
+            quiet_hours_end: default_quiet_hours_end(),
+            default_snooze_minutes: default_snooze_minutes(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderAlertPayload {
+    pub alert_key: String,
+    pub task_id: i64,
+    pub title: String,
+    pub project_id: i64,
+    pub project_title: String,
+    pub due_text: String,
+    pub trigger_label: String,
+    pub is_test: bool,
+    pub fired_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneralConfig {
@@ -290,6 +439,8 @@ pub struct GeneralConfig {
     pub edge_peek_width: u8,
     #[serde(default = "default_edge_hide_delay_ms")]
     pub edge_hide_delay_ms: u16,
+    #[serde(default = "default_visible")]
+    pub edge_hide_on_outside_click: bool,
     #[serde(default = "default_visible")]
     pub magnetic_snap_enabled: bool,
     #[serde(default = "default_magnetic_snap_threshold")]
@@ -304,6 +455,10 @@ pub struct GeneralConfig {
     pub create_trigger_mode: String,
     #[serde(default)]
     pub quick_add_open_details: bool,
+    #[serde(default = "default_week_start_day")]
+    pub week_start_day: String,
+    #[serde(default = "default_visible")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for GeneralConfig {
@@ -312,6 +467,7 @@ impl Default for GeneralConfig {
             edge_hide_enabled: true,
             edge_peek_width: default_edge_peek_width(),
             edge_hide_delay_ms: default_edge_hide_delay_ms(),
+            edge_hide_on_outside_click: true,
             magnetic_snap_enabled: true,
             magnetic_snap_threshold: default_magnetic_snap_threshold(),
             magnetic_snap_gap: default_magnetic_snap_gap(),
@@ -319,6 +475,8 @@ impl Default for GeneralConfig {
             default_priority: 0,
             create_trigger_mode: default_create_trigger_mode(),
             quick_add_open_details: false,
+            week_start_day: default_week_start_day(),
+            auto_check_updates: true,
         }
     }
 }
@@ -328,7 +486,8 @@ impl GeneralConfig {
         NativeInteractionConfig {
             edge_hide_enabled: self.edge_hide_enabled,
             edge_peek_px: self.edge_peek_width.clamp(3, 16) as i32,
-            edge_hide_delay_ms: self.edge_hide_delay_ms.clamp(100, 1500) as u64,
+            edge_hide_delay_ms: self.edge_hide_delay_ms.clamp(100, 30000) as u64,
+            edge_hide_on_outside_click: self.edge_hide_on_outside_click,
             magnetic_snap_enabled: self.magnetic_snap_enabled,
             magnetic_snap_threshold_px: self.magnetic_snap_threshold.clamp(4, 32) as i32,
             magnetic_snap_gap_px: self.magnetic_snap_gap.clamp(0, 20) as i32,
@@ -355,6 +514,8 @@ pub struct PersistedLayoutState {
     pub weather_config: WeatherConfig,
     #[serde(default)]
     pub general_config: GeneralConfig,
+    #[serde(default)]
+    pub notification_config: NotificationConfig,
     #[serde(default)]
     pub project_colors: HashMap<String, String>,
 }
@@ -391,6 +552,7 @@ impl Default for PersistedLayoutState {
             editor_title_wrap: true,
             weather_config: WeatherConfig::default(),
             general_config: GeneralConfig::default(),
+            notification_config: NotificationConfig::default(),
             project_colors: HashMap::new(),
         }
     }
@@ -417,13 +579,38 @@ pub struct EditorWindowPayload {
     pub anchor_y: f64,
 }
 
+fn default_popover_kind() -> String {
+    "filter".to_string()
+}
+
+fn default_popover_align() -> String {
+    "right".to_string()
+}
+
+static LAST_FILTER_AUTO_HIDDEN: OnceLock<Mutex<Option<(std::time::Instant, String, String)>>> =
+    OnceLock::new();
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilterWindowPayload {
     pub source_widget_id: String,
+    #[serde(default = "default_popover_kind")]
+    pub kind: String,
+    #[serde(default = "default_popover_align")]
+    pub align: String,
+    #[serde(default)]
+    pub anchor_left_x: f64,
     pub anchor_right_x: f64,
     pub anchor_bottom_y: f64,
     pub anchor_top_y: f64,
+    #[serde(default)]
+    pub is_compact_header: bool,
+    #[serde(default)]
+    pub has_snapped_neighbor: bool,
+    #[serde(default)]
+    pub anchor_date_iso: Option<String>,
+    #[serde(default)]
+    pub widget_count: usize,
 }
 
 pub struct WindowManagerState {
@@ -433,6 +620,7 @@ pub struct WindowManagerState {
     pub settings_context: Mutex<SettingsContextPayload>,
     pub editor_context: Mutex<Option<EditorWindowPayload>>,
     pub filter_context: Mutex<Option<FilterWindowPayload>>,
+    pub active_reminders: Mutex<Vec<ReminderAlertPayload>>,
     layout_path: PathBuf,
 }
 
@@ -472,6 +660,7 @@ impl WindowManagerState {
             }),
             editor_context: Mutex::new(None),
             filter_context: Mutex::new(None),
+            active_reminders: Mutex::new(Vec::new()),
             layout_path,
         }
     }
@@ -544,6 +733,12 @@ impl WindowManagerState {
                     if let Some(ref ttc) = ov.task_text_color {
                         theme.task_text_color = ttc.clone();
                     }
+                    if let Some(ref cff) = ov.calendar_font_family {
+                        theme.calendar_font_family = cff.clone();
+                    }
+                    if let Some(ref tff) = ov.task_font_family {
+                        theme.task_font_family = tff.clone();
+                    }
                 }
             }
         }
@@ -562,7 +757,7 @@ pub fn default_size_for_mode(mode: ViewMode) -> (f64, f64) {
 pub fn min_size_for_mode(mode: ViewMode) -> (f64, f64) {
     match mode {
         ViewMode::Month => (460.0, 380.0),
-        ViewMode::Week => (320.0, 320.0),
+        ViewMode::Week => (560.0, 320.0),
         ViewMode::Today => (260.0, 320.0),
     }
 }
@@ -614,6 +809,8 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
 
     let url_str = format!("index.html?windowLabel={}", config.id);
     let (min_w, min_h) = min_size_for_mode(config.view_mode);
+    let init_w = config.bounds.width.max(min_w);
+    let init_h = config.bounds.height.max(min_h);
 
     let builder = WebviewWindowBuilder::new(app, &config.id, WebviewUrl::App(url_str.into()))
         .title(format!("Vikunja Widget ({})", config.id))
@@ -625,7 +822,7 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
         .maximizable(false)
         .visible(false)
         .position(config.bounds.x, config.bounds.y)
-        .inner_size(config.bounds.width, config.bounds.height)
+        .inner_size(init_w, init_h)
         .min_inner_size(min_w, min_h);
 
     let window = builder
@@ -646,6 +843,7 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
 
     let _ = window.run_on_main_thread(move || {
         let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
+        set_widget_min_size(&wid_for_main, min_w, min_h);
         set_widget_snap_group(&wid_for_main, snap_group_id.clone());
         apply_backdrop_on_main_thread(
             &win_for_main,
@@ -657,6 +855,7 @@ pub fn spawn_widget_window(app: &AppHandle, config: &WidgetInstanceConfig) -> Re
         if should_show {
             let _ = win_for_main.show();
             let _ = attach_to_desktop_on_main_thread(&win_for_main, pinned, widget_edge_hide);
+            set_widget_min_size(&wid_for_main, min_w, min_h);
             set_widget_snap_group(&wid_for_main, snap_group_id);
             evaluate_window_edge_dock(&app_for_main, &wid_for_main);
         }
@@ -806,16 +1005,9 @@ pub fn open_settings_window(
     target_widget_id: Option<String>,
 ) -> Result<(), String> {
     let state = app.state::<WindowManagerState>();
-    let resolved_target = target_widget_id.or_else(|| {
-        state
-            .layout
-            .lock()
-            .ok()
-            .and_then(|l| l.widgets.first().map(|w| w.id.clone()))
-    });
     let next_ctx = SettingsContextPayload {
         tab: tab.to_string(),
-        target_widget_id: resolved_target,
+        target_widget_id,
     };
     if let Ok(mut guard) = state.settings_context.lock() {
         *guard = next_ctx.clone();
@@ -829,8 +1021,9 @@ pub fn open_settings_window(
     }
 
     let title = match tab {
-        "auth" => "账号与同步",
+        "auth" => "账号设置",
         "general" => "常规设置",
+        "notifications" => "通知设置",
         _ => "外观设置",
     };
 
@@ -878,10 +1071,13 @@ pub fn toggle_all_widgets_visibility(app: &AppHandle, visible: bool) {
         if let Some(win) = app.get_webview_window(&id) {
             let _ = set_window_visibility_controlled(&win, visible);
         } else if visible {
-            if let Ok(guard) = state.layout.lock() {
-                if let Some(cfg) = guard.widgets.iter().find(|w| w.id == id) {
-                    let _ = spawn_widget_window(app, cfg);
-                }
+            let cfg_opt = state
+                .layout
+                .lock()
+                .ok()
+                .and_then(|guard| guard.widgets.iter().find(|w| w.id == id).cloned());
+            if let Some(cfg) = cfg_opt {
+                let _ = spawn_widget_window(app, &cfg);
             }
         }
     }
@@ -1028,6 +1224,7 @@ pub fn update_global_theme(app: AppHandle, theme: WidgetThemeConfig) -> Result<(
     }
     state.save_layout();
     apply_theme_to_all_or_target(&app, None);
+    prune_wallpaper_cache_if_unused(&app);
     Ok(())
 }
 
@@ -1085,6 +1282,27 @@ fn apply_widget_config_internal(
         }
         let (min_w, min_h) = min_size_for_mode(config.view_mode);
         let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(min_w, min_h))));
+        set_widget_min_size(&config.id, min_w, min_h);
+
+        let scale = win.scale_factor().unwrap_or(1.0);
+        if let Ok(sz) = win.inner_size() {
+            let logical = sz.to_logical::<f64>(scale);
+            if logical.width < min_w - 0.5 || logical.height < min_h - 0.5 {
+                let target_w = logical.width.max(min_w);
+                let target_h = logical.height.max(min_h);
+                let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
+                if let Ok(mut guard) = state.layout.lock() {
+                    if let Some(w) = guard.widgets.iter_mut().find(|w| w.id == config.id) {
+                        w.bounds.width = target_w;
+                        w.bounds.height = target_h;
+                    }
+                }
+                if persist {
+                    state.save_layout();
+                }
+            }
+        }
+
         let theme = state.effective_theme_for(&config.id);
         let _ = apply_backdrop(
             &win,
@@ -1096,6 +1314,9 @@ fn apply_widget_config_internal(
         evaluate_window_edge_dock(app, &config.id);
     }
 
+    if persist {
+        prune_wallpaper_cache_if_unused(app);
+    }
     broadcast_layout(app);
     Ok(())
 }
@@ -1196,6 +1417,7 @@ pub fn close_widget_window(app: AppHandle, widget_id: String) -> Result<(), Stri
         evaluate_window_edge_dock(&app, rid);
     }
     ensure_sync_leader(&app);
+    prune_wallpaper_cache_if_unused(&app);
     broadcast_layout(&app);
     Ok(())
 }
@@ -1384,7 +1606,8 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
     let sanitized = GeneralConfig {
         edge_hide_enabled: general_config.edge_hide_enabled,
         edge_peek_width: general_config.edge_peek_width.clamp(3, 16),
-        edge_hide_delay_ms: general_config.edge_hide_delay_ms.clamp(100, 1500),
+        edge_hide_delay_ms: general_config.edge_hide_delay_ms.clamp(100, 30000),
+        edge_hide_on_outside_click: general_config.edge_hide_on_outside_click,
         magnetic_snap_enabled: general_config.magnetic_snap_enabled,
         magnetic_snap_threshold: general_config.magnetic_snap_threshold.clamp(4, 32),
         magnetic_snap_gap: general_config.magnetic_snap_gap.clamp(0, 20),
@@ -1400,6 +1623,12 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
             "click_selected".to_string()
         },
         quick_add_open_details: general_config.quick_add_open_details,
+        week_start_day: if general_config.week_start_day == "sunday" {
+            "sunday".to_string()
+        } else {
+            "monday".to_string()
+        },
+        auto_check_updates: general_config.auto_check_updates,
     };
     set_native_interaction_config(sanitized.to_native_interaction());
 
@@ -1539,6 +1768,11 @@ pub fn unbind_widget_group(app: AppHandle, widget_id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
+pub fn list_system_fonts() -> Vec<String> {
+    enumerate_system_fonts()
+}
+
+#[tauri::command]
 pub fn set_widget_popup_state(widget_id: String, open: bool) {
     set_widget_popup_open(&widget_id, open);
 }
@@ -1617,6 +1851,7 @@ pub async fn open_task_editor(
     app: AppHandle,
     payload: EditorWindowPayload,
 ) -> Result<(), String> {
+    cancel_aux_window_reclaim(&EDITOR_IDLE_SEQ);
     let state = app.state::<WindowManagerState>();
     set_widget_popup_open(&payload.source_widget_id, true);
     if let Ok(mut guard) = state.editor_context.lock() {
@@ -1699,6 +1934,11 @@ pub async fn open_task_editor(
                 tokio::time::sleep(Duration::from_millis(90)).await;
                 if !win_c.is_focused().unwrap_or(false) && !is_foreground_owned_by(hwnd_key) {
                     let _ = win_c.hide();
+                    schedule_aux_window_reclaim(
+                        app_c.clone(),
+                        EDITOR_WINDOW_LABEL,
+                        &EDITOR_IDLE_SEQ,
+                    );
                     let state = app_c.state::<WindowManagerState>();
                     if let Some(ctx) = state.editor_context.lock().ok().and_then(|g| g.clone()) {
                         set_widget_popup_open(&ctx.source_widget_id, false);
@@ -1722,6 +1962,7 @@ pub fn get_editor_context(app: AppHandle) -> Option<EditorWindowPayload> {
 pub fn close_task_editor(app: AppHandle) {
     if let Some(win) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
         let _ = win.hide();
+        schedule_aux_window_reclaim(app.clone(), EDITOR_WINDOW_LABEL, &EDITOR_IDLE_SEQ);
     }
     let state = app.state::<WindowManagerState>();
     if let Some(ctx) = state.editor_context.lock().ok().and_then(|g| g.clone()) {
@@ -1729,12 +1970,36 @@ pub fn close_task_editor(app: AppHandle) {
     }
 }
 
-fn compute_filter_position(
+fn initial_size_for_popover(payload: &FilterWindowPayload) -> (f64, f64) {
+    match payload.kind.as_str() {
+        "weather" => (306.0, 520.0),
+        "menu" => {
+            if payload.is_compact_header {
+                (
+                    226.0,
+                    if payload.has_snapped_neighbor {
+                        476.0
+                    } else {
+                        440.0
+                    },
+                )
+            } else {
+                (216.0, 324.0)
+            }
+        }
+        "period" => (248.0, 276.0),
+        "close_prompt" => (184.0, 82.0),
+        "quickadd_project" => (196.0, 210.0),
+        _ => (292.0, 476.0),
+    }
+}
+
+fn compute_filter_rect(
     app: &AppHandle,
     payload: &FilterWindowPayload,
-    width: f64,
-    height: f64,
-) -> (f64, f64) {
+    req_w: f64,
+    req_h: f64,
+) -> (f64, f64, f64, f64) {
     let mut bounds: Vec<(f64, f64, f64, f64)> = Vec::new();
     if let Ok(list) = app.available_monitors() {
         for m in list {
@@ -1756,8 +2021,8 @@ fn compute_filter_position(
     let (ml, mt, mr, mb) = bounds
         .iter()
         .find(|&&(l, t, r, b)| {
-            payload.anchor_right_x >= l
-                && payload.anchor_right_x <= r
+            ((payload.anchor_right_x >= l && payload.anchor_right_x <= r)
+                || (payload.anchor_left_x >= l && payload.anchor_left_x <= r))
                 && payload.anchor_bottom_y >= t
                 && payload.anchor_bottom_y <= b
         })
@@ -1765,18 +2030,27 @@ fn compute_filter_position(
         .or_else(|| bounds.first().copied())
         .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
 
-    let max_x = (mr - width - 8.0).max(ml + 8.0);
-    let x = (payload.anchor_right_x - width).clamp(ml + 8.0, max_x);
+    let max_w = (mr - ml - 16.0).max(160.0);
+    let max_h = (mb - mt - 52.0).max(140.0);
+    let width = req_w.min(max_w);
+    let height = req_h.clamp(64.0, max_h);
 
-    let y = if payload.anchor_bottom_y + 6.0 + height <= mb - 36.0 {
+    let max_x = (mr - width - 8.0).max(ml + 8.0);
+    let x = if payload.align == "left" {
+        payload.anchor_left_x.clamp(ml + 8.0, max_x)
+    } else {
+        (payload.anchor_right_x - width).clamp(ml + 8.0, max_x)
+    };
+
+    let y = if payload.anchor_bottom_y + 6.0 + height <= mb - 44.0 {
         payload.anchor_bottom_y + 6.0
     } else if payload.anchor_top_y - 6.0 - height >= mt + 8.0 {
         payload.anchor_top_y - 6.0 - height
     } else {
-        let max_y = (mb - height - 36.0).max(mt + 8.0);
+        let max_y = (mb - height - 44.0).max(mt + 8.0);
         (payload.anchor_bottom_y + 6.0).clamp(mt + 8.0, max_y)
     };
-    (x, y)
+    (x, y, width, height)
 }
 
 #[tauri::command]
@@ -1785,32 +2059,64 @@ pub async fn toggle_filter_popover(
     payload: FilterWindowPayload,
 ) -> Result<(), String> {
     let state = app.state::<WindowManagerState>();
+    let prev_ctx = state
+        .filter_context
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
     let same_visible = app
         .get_webview_window(FILTER_WINDOW_LABEL)
         .map(|w| w.is_visible().unwrap_or(false))
         .unwrap_or(false)
-        && state
-            .filter_context
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|c| c.source_widget_id == payload.source_widget_id))
+        && prev_ctx
+            .as_ref()
+            .map(|c| c.source_widget_id == payload.source_widget_id && c.kind == payload.kind)
             .unwrap_or(false);
 
     if same_visible {
         if let Some(win) = app.get_webview_window(FILTER_WINDOW_LABEL) {
             let _ = win.hide();
+            schedule_aux_window_reclaim(app.clone(), FILTER_WINDOW_LABEL, &FILTER_IDLE_SEQ);
         }
         set_widget_popup_open(&payload.source_widget_id, false);
         return Ok(());
     }
 
+    // 避免失焦 90ms 自动隐藏与点击同一触发按钮之间的竞态重开
+    let suppressed = LAST_FILTER_AUTO_HIDDEN
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|mut g| {
+            let hit = g.as_ref().is_some_and(|(ts, wid, kind)| {
+                ts.elapsed() < Duration::from_millis(250)
+                    && wid == &payload.source_widget_id
+                    && kind == &payload.kind
+            });
+            if hit {
+                *g = None;
+            }
+            Some(hit)
+        })
+        .unwrap_or(false);
+    if suppressed {
+        return Ok(());
+    }
+
+    if let Some(ref prev) = prev_ctx {
+        if prev.source_widget_id != payload.source_widget_id {
+            set_widget_popup_open(&prev.source_widget_id, false);
+        }
+    }
+
+    cancel_aux_window_reclaim(&FILTER_IDLE_SEQ);
     set_widget_popup_open(&payload.source_widget_id, true);
     if let Ok(mut guard) = state.filter_context.lock() {
         *guard = Some(payload.clone());
     }
 
-    let (fw, fh) = (292.0, 476.0);
-    let (pos_x, pos_y) = compute_filter_position(&app, &payload, fw, fh);
+    let (req_w, req_h) = initial_size_for_popover(&payload);
+    let (pos_x, pos_y, fw, fh) = compute_filter_rect(&app, &payload, req_w, req_h);
 
     if let Some(existing) = app.get_webview_window(FILTER_WINDOW_LABEL) {
         let _ = existing.set_size(Size::Logical(LogicalSize::new(fw, fh)));
@@ -1854,8 +2160,23 @@ pub async fn toggle_filter_popover(
                 tokio::time::sleep(Duration::from_millis(90)).await;
                 if !win_c.is_focused().unwrap_or(false) && !is_foreground_owned_by(hwnd_key) {
                     let _ = win_c.hide();
+                    schedule_aux_window_reclaim(
+                        app_c.clone(),
+                        FILTER_WINDOW_LABEL,
+                        &FILTER_IDLE_SEQ,
+                    );
                     let state = app_c.state::<WindowManagerState>();
                     if let Some(ctx) = state.filter_context.lock().ok().and_then(|g| g.clone()) {
+                        if let Ok(mut g) = LAST_FILTER_AUTO_HIDDEN
+                            .get_or_init(|| Mutex::new(None))
+                            .lock()
+                        {
+                            *g = Some((
+                                std::time::Instant::now(),
+                                ctx.source_widget_id.clone(),
+                                ctx.kind.clone(),
+                            ));
+                        }
                         set_widget_popup_open(&ctx.source_widget_id, false);
                     }
                 }
@@ -1863,6 +2184,41 @@ pub async fn toggle_filter_popover(
         }
     });
 
+    Ok(())
+}
+
+#[tauri::command]
+pub fn resize_filter_popover(app: AppHandle, height: f64) -> Result<(), String> {
+    if !height.is_finite() || height < 40.0 {
+        return Ok(());
+    }
+    let Some(win) = app.get_webview_window(FILTER_WINDOW_LABEL) else {
+        return Ok(());
+    };
+    if !win.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+    let state = app.state::<WindowManagerState>();
+    let Some(ctx) = state.filter_context.lock().ok().and_then(|g| g.clone()) else {
+        return Ok(());
+    };
+    let (req_w, _) = initial_size_for_popover(&ctx);
+    let (pos_x, pos_y, cw, ch) = compute_filter_rect(&app, &ctx, req_w, height);
+
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let needs_resize = win
+        .inner_size()
+        .ok()
+        .map(|sz| {
+            let cur = sz.to_logical::<f64>(scale);
+            (cur.width - cw).abs() > 1.5 || (cur.height - ch).abs() > 1.5
+        })
+        .unwrap_or(true);
+
+    if needs_resize {
+        let _ = win.set_size(Size::Logical(LogicalSize::new(cw, ch)));
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(pos_x, pos_y)));
+    }
     Ok(())
 }
 
@@ -1876,9 +2232,259 @@ pub fn get_filter_context(app: AppHandle) -> Option<FilterWindowPayload> {
 pub fn close_filter_popover(app: AppHandle) {
     if let Some(win) = app.get_webview_window(FILTER_WINDOW_LABEL) {
         let _ = win.hide();
+        schedule_aux_window_reclaim(app.clone(), FILTER_WINDOW_LABEL, &FILTER_IDLE_SEQ);
     }
     let state = app.state::<WindowManagerState>();
     if let Some(ctx) = state.filter_context.lock().ok().and_then(|g| g.clone()) {
         set_widget_popup_open(&ctx.source_widget_id, false);
+    }
+}
+
+fn compute_reminder_popup_position(
+    app: &AppHandle,
+    corner: &str,
+    w: f64,
+    h: f64,
+) -> (f64, f64) {
+    let primary_scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
+
+    let (work_left, work_top, work_w, work_h) =
+        get_primary_work_area_logical(primary_scale).unwrap_or_else(|| {
+            if let Ok(Some(mon)) = app.primary_monitor() {
+                let sf = mon.scale_factor().max(1.0);
+                let pos = mon.position();
+                let sz = mon.size();
+                (
+                    pos.x as f64 / sf,
+                    pos.y as f64 / sf,
+                    sz.width as f64 / sf,
+                    (sz.height as f64 / sf - 48.0).max(240.0),
+                )
+            } else {
+                (0.0, 0.0, 1440.0, 860.0)
+            }
+        });
+
+    let margin = 16.0;
+    match corner {
+        "top_right" => (
+            (work_left + work_w - w - margin).max(work_left + 8.0),
+            work_top + margin,
+        ),
+        "center" => (
+            work_left + ((work_w - w) * 0.5).max(8.0),
+            work_top + ((work_h - h) * 0.42).max(16.0),
+        ),
+        _ => (
+            (work_left + work_w - w - margin).max(work_left + 8.0),
+            (work_top + work_h - h - margin).max(work_top + 16.0),
+        ),
+    }
+}
+
+fn reminder_popup_size(count: usize) -> (f64, f64) {
+    let visible_cards = count.max(1).min(3) as f64;
+    let h = (visible_cards * 138.0 + 48.0).clamp(186.0, 462.0);
+    (348.0, h)
+}
+
+pub fn push_reminder_alerts(
+    app: &AppHandle,
+    alerts: Vec<ReminderAlertPayload>,
+) -> Result<(), String> {
+    if alerts.is_empty() {
+        return Ok(());
+    }
+
+    let state = app.state::<WindowManagerState>();
+    let popup_pos_pref = state
+        .layout
+        .lock()
+        .map(|g| g.notification_config.popup_position.clone())
+        .unwrap_or_else(|_| default_popup_position());
+
+    let snapshot = {
+        let mut guard = state
+            .active_reminders
+            .lock()
+            .map_err(|_| "Reminder mutex poisoned".to_string())?;
+        for alert in alerts {
+            if let Some(idx) = guard.iter().position(|a| a.alert_key == alert.alert_key) {
+                guard.remove(idx);
+            }
+            guard.push(alert);
+        }
+        if guard.len() > 20 {
+            let overflow = guard.len() - 20;
+            guard.drain(0..overflow);
+        }
+        guard.clone()
+    };
+
+    let (pw, ph) = reminder_popup_size(snapshot.len());
+    let (pos_x, pos_y) = compute_reminder_popup_position(app, &popup_pos_pref, pw, ph);
+
+    if let Some(existing) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
+        let _ = existing.set_size(Size::Logical(LogicalSize::new(pw, ph)));
+        let _ = existing.set_position(Position::Logical(LogicalPosition::new(pos_x, pos_y)));
+        let _ = app.emit("reminder:alerts-updated", &snapshot);
+        let _ = existing.show();
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(
+        app,
+        REMINDER_WINDOW_LABEL,
+        WebviewUrl::App(format!("index.html?windowLabel={REMINDER_WINDOW_LABEL}").into()),
+    )
+    .title("待办提醒")
+    .decorations(false)
+    .transparent(true)
+    .background_color(tauri::window::Color(20, 24, 29, 255))
+    .shadow(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .resizable(false)
+    .focused(false)
+    .position(pos_x, pos_y)
+    .inner_size(pw, ph)
+    .build()
+    .map_err(|e| format!("Failed to create reminder popup window: {e}"))?;
+
+    let _ = app.emit("reminder:alerts-updated", &snapshot);
+    let _ = win.show();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_notification_config(
+    app: AppHandle,
+    mut notification_config: NotificationConfig,
+) -> Result<(), String> {
+    notification_config.auto_dismiss_sec = notification_config.auto_dismiss_sec.min(300);
+    notification_config.default_snooze_minutes =
+        notification_config.default_snooze_minutes.clamp(1, 240);
+
+    let state = app.state::<WindowManagerState>();
+    {
+        let mut guard = state
+            .layout
+            .lock()
+            .map_err(|_| "Layout mutex poisoned".to_string())?;
+        guard.notification_config = notification_config;
+    }
+    state.save_layout();
+    broadcast_layout(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_active_reminders(app: AppHandle) -> Vec<ReminderAlertPayload> {
+    let state = app.state::<WindowManagerState>();
+    state
+        .active_reminders
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn sync_or_close_reminder_window(app: &AppHandle, remaining: Vec<ReminderAlertPayload>) {
+    if remaining.is_empty() {
+        if let Some(win) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
+            let _ = win.close();
+        }
+        return;
+    }
+
+    let state = app.state::<WindowManagerState>();
+    let popup_pos_pref = state
+        .layout
+        .lock()
+        .map(|g| g.notification_config.popup_position.clone())
+        .unwrap_or_else(|_| default_popup_position());
+    let (pw, ph) = reminder_popup_size(remaining.len());
+    let (pos_x, pos_y) = compute_reminder_popup_position(app, &popup_pos_pref, pw, ph);
+
+    if let Some(win) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
+        let _ = win.set_size(Size::Logical(LogicalSize::new(pw, ph)));
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(pos_x, pos_y)));
+    }
+    let _ = app.emit("reminder:alerts-updated", &remaining);
+}
+
+#[tauri::command]
+pub fn dismiss_reminder_alert(app: AppHandle, alert_key: String) {
+    let state = app.state::<WindowManagerState>();
+    let remaining = {
+        let Ok(mut guard) = state.active_reminders.lock() else {
+            return;
+        };
+        guard.retain(|a| a.alert_key != alert_key);
+        guard.clone()
+    };
+    sync_or_close_reminder_window(&app, remaining);
+}
+
+#[tauri::command]
+pub fn clear_reminder_alerts(app: AppHandle) {
+    let state = app.state::<WindowManagerState>();
+    if let Ok(mut guard) = state.active_reminders.lock() {
+        guard.clear();
+    };
+    if let Some(win) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
+        let _ = win.close();
+    }
+}
+
+#[tauri::command]
+pub fn snooze_reminder_alert(app: AppHandle, alert_key: String, snooze_minutes: u16) {
+    let state = app.state::<WindowManagerState>();
+    let (popped, remaining) = {
+        let Ok(mut guard) = state.active_reminders.lock() else {
+            return;
+        };
+        let found = guard
+            .iter()
+            .position(|a| a.alert_key == alert_key)
+            .map(|idx| guard.remove(idx));
+        (found, guard.clone())
+    };
+    if let Some(alert) = popped {
+        crate::reminder_daemon::enqueue_snoozed_reminder(alert, snooze_minutes.clamp(1, 240));
+    }
+    sync_or_close_reminder_window(&app, remaining);
+}
+
+#[tauri::command]
+pub async fn send_test_reminder(app: AppHandle) -> Result<(), String> {
+    crate::reminder_daemon::trigger_test_reminder(&app)
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://github.com/GShex/vikunja-floating-window") {
+        return Err("仅允许打开本项目的 GitHub Release 链接".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = trimmed;
+        Err("当前系统暂不支持外部链接调用".to_string())
     }
 }

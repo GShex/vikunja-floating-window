@@ -22,6 +22,11 @@ import {
   resolveTaskBarStyle,
   resolveTaskColor,
 } from '../../utils/calendarGrid';
+import {
+  POPOVER_TRANSITION_CLASS,
+  getPopoverVisibilityClass,
+  usePopoverPresence,
+} from '../../utils/usePopoverPresence';
 
 const WEEKDAY_HEADERS = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
 
@@ -50,6 +55,7 @@ interface FluidResizeSession {
   fixedIdx: number;
   originRow: number;
   originTopPx: number;
+  originHeightPx: number;
   color: string;
 }
 
@@ -501,7 +507,7 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
               const cellEl = e.currentTarget.closest('.group\\/cell') as HTMLElement | null;
               onDoubleClickCreate(cellEl || e.currentTarget);
             }}
-            className="hidden h-3.5 w-3.5 shrink-0 items-center justify-center rounded hover:bg-white/20 group-hover/cell:inline-flex"
+            className="hidden h-4 w-4 shrink-0 items-center justify-center rounded bg-slate-900/80 text-white shadow-sm transition hover:bg-slate-800/95 group-hover/cell:inline-flex"
             title={`在 ${cell.dateKey} 新建事件`}
           >
             <Plus className="h-2.5 w-2.5" />
@@ -567,6 +573,9 @@ export const MonthView: React.FC<MonthViewProps> = ({
 }) => {
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [overflowDateKey, setOverflowDateKey] = useState<string | null>(null);
+  const [lastOverflowDateKey, setLastOverflowDateKey] = useState<string | null>(null);
+  const overflowPresence = usePopoverPresence(Boolean(overflowDateKey));
+  const activeOverflowKey = overflowDateKey || lastOverflowDateKey;
   const [resizeSession, setResizeSession] = useState<FluidResizeSession | null>(null);
   const [resizeVisual, setResizeVisual] = useState<FluidResizeVisual | null>(null);
 
@@ -598,13 +607,28 @@ export const MonthView: React.FC<MonthViewProps> = ({
   const spanTopBase = 4 + headerHeight + 2;
 
   useEffect(() => {
+    if (overflowDateKey) {
+      setLastOverflowDateKey(overflowDateKey);
+    }
+  }, [overflowDateKey]);
+
+  useEffect(() => {
     if (!overflowDateKey) return;
     const close = () => setOverflowDateKey(null);
+    const handleDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-overflow-popover]')) {
+        return;
+      }
+      close();
+    };
+    document.addEventListener('mousedown', handleDocMouseDown);
     window.addEventListener('blur', close);
     const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused) close();
     });
     return () => {
+      document.removeEventListener('mousedown', handleDocMouseDown);
       window.removeEventListener('blur', close);
       unlistenFocus.then((fn) => fn());
     };
@@ -654,17 +678,23 @@ export const MonthView: React.FC<MonthViewProps> = ({
 
     let originRow = Math.max(0, Math.min(numWeeks - 1, Math.floor(activeDayIdx / 7)));
     let originTopPx = spanTopBase;
+    let originHeightPx = barHeight;
     const gridEl = gridRef.current;
     if (gridEl && barEl) {
       const gridRect = gridEl.getBoundingClientRect();
       const barRect = barEl.getBoundingClientRect();
-      const rowH = gridRect.height / numWeeks;
+      const innerTop = gridRect.top + gridEl.clientTop;
+      const innerHeight = gridEl.clientHeight || gridRect.height;
+      const rowH = innerHeight / numWeeks;
       const computedRow = Math.max(
         0,
-        Math.min(numWeeks - 1, Math.floor((barRect.top - gridRect.top + 2) / rowH)),
+        Math.min(numWeeks - 1, Math.floor((barRect.top - innerTop + 2) / rowH)),
       );
       originRow = computedRow;
-      originTopPx = Math.max(2, barRect.top - (gridRect.top + computedRow * rowH));
+      originTopPx = Math.max(1, barRect.top - (innerTop + computedRow * rowH));
+      if (barRect.height > 4) {
+        originHeightPx = Math.max(10, Math.round(barRect.height * 10) / 10);
+      }
     }
 
     const session: FluidResizeSession = {
@@ -675,6 +705,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
       fixedIdx,
       originRow,
       originTopPx,
+      originHeightPx,
       color: resolveTaskColor(task, projects, defaultTaskColor, projectColors),
     };
 
@@ -846,8 +877,8 @@ export const MonthView: React.FC<MonthViewProps> = ({
   }, [resizeSession, resizeVisual, gridStartDay]);
 
   const borderColor = 'var(--widget-grid-border)';
-  const overflowTasks = overflowDateKey
-    ? layout.singleTasksByDay.get(overflowDateKey) || []
+  const overflowTasks = activeOverflowKey
+    ? layout.singleTasksByDay.get(activeOverflowKey) || []
     : [];
 
   const handleSafeEdit = (task: VikunjaTask, el: HTMLElement) => {
@@ -951,8 +982,8 @@ export const MonthView: React.FC<MonthViewProps> = ({
               {fluidOverlaySegments.map((seg) => {
                 const topOffset =
                   seg.row === resizeSession.originRow ? resizeSession.originTopPx : spanTopBase;
-                const leftInset = seg.continuesLeft ? 0 : 3;
-                const rightInset = seg.continuesRight ? 0 : 3;
+                const leftInset = seg.continuesLeft ? 0 : 4;
+                const rightInset = seg.continuesRight ? 0 : 4;
                 return (
                   <div
                     key={seg.row}
@@ -961,20 +992,21 @@ export const MonthView: React.FC<MonthViewProps> = ({
                       top: `calc(${seg.row * rowHeightPct}% + ${topOffset}px)`,
                       left: `calc(${seg.leftPct}% + ${leftInset}px)`,
                       width: `max(12px, calc(${seg.widthPct}% - ${leftInset + rightInset}px))`,
-                      height: `${barHeight}px`,
+                      height: `${resizeSession.originHeightPx}px`,
                       fontSize: `${taskFontSize}px`,
                       backgroundColor: bg,
                       color: textColor,
                       textShadow,
-                      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255,255,255,0.65)',
+                      boxShadow:
+                        '0 2px 8px rgba(0, 0, 0, 0.25), inset 0 0 0 1px rgba(255,255,255,0.68)',
                       ...optical,
                     }}
                     className={`widget-task-text flex items-center gap-1 px-1.5 leading-none ${
-                      seg.continuesLeft ? 'rounded-l-none' : 'rounded-l-[3px]'
-                    } ${seg.continuesRight ? 'rounded-r-none' : 'rounded-r-[3px]'}`}
+                      seg.continuesLeft ? 'rounded-l-none' : 'rounded-l-[2px]'
+                    } ${seg.continuesRight ? 'rounded-r-none' : 'rounded-r-[2px]'}`}
                   >
                     {seg.isActiveLeftCap && (
-                      <span className="absolute inset-y-0 left-0 w-[3px] rounded-l-[3px] bg-white/90" />
+                      <span className="absolute inset-y-0 left-0 w-[3px] rounded-l-[2px] bg-white/90" />
                     )}
                     {seg.showTitle && (
                       <span
@@ -984,7 +1016,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                       </span>
                     )}
                     {seg.isActiveRightCap && (
-                      <span className="absolute inset-y-0 right-0 w-[3px] rounded-r-[3px] bg-white/90" />
+                      <span className="absolute inset-y-0 right-0 w-[3px] rounded-r-[2px] bg-white/90" />
                     )}
                   </div>
                 );
@@ -1002,10 +1034,14 @@ export const MonthView: React.FC<MonthViewProps> = ({
       )}
 
       {/* 单日超出任务展开浮层 */}
-      {overflowDateKey && (
-        <div className="widget-glass-popover absolute left-1/2 top-1/2 z-50 w-64 -translate-x-1/2 -translate-y-1/2 rounded-xl p-3 text-xs">
-          <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-1.5">
-            <span className="font-medium">{overflowDateKey} 全部事项</span>
+      {overflowPresence.mounted && activeOverflowKey && (
+        <div
+          data-overflow-popover="true"
+          onMouseDown={(e) => e.stopPropagation()}
+          className={`widget-glass-popover absolute left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-24px)] w-64 max-w-[calc(100vw-24px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl p-3 text-xs ${POPOVER_TRANSITION_CLASS} ${getPopoverVisibilityClass(overflowPresence.visible)}`}
+        >
+          <div className="mb-2 flex shrink-0 items-center justify-between border-b border-white/10 pb-1.5">
+            <span className="font-medium">{activeOverflowKey} 全部事项</span>
             <button
               type="button"
               onClick={() => setOverflowDateKey(null)}
@@ -1014,7 +1050,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="widget-scroll max-h-56 space-y-1 overflow-y-auto">
+          <div className="widget-scroll-hairline min-h-0 max-h-56 flex-1 space-y-1 overflow-y-auto">
             {overflowTasks.map((task) => {
               const { bg, textColor, textShadow } = resolveTaskBarStyle(
                 resolveTaskColor(task, projects, defaultTaskColor, projectColors),

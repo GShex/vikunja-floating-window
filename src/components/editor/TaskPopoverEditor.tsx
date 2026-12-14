@@ -68,7 +68,7 @@ const PRIORITY_OPTIONS = [
   { value: 2, label: '中' },
   { value: 3, label: '高' },
   { value: 4, label: '紧急' },
-  { value: 5, label: '立即!' },
+  { value: 5, label: '立即' },
 ];
 
 type RepeatUnit = 'hour' | 'day' | 'week' | 'month' | 'year';

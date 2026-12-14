@@ -70,6 +70,7 @@ const PRIORITY_OPTIONS = [
   { value: 2, label: '中' },
   { value: 3, label: '高' },
   { value: 4, label: '紧急' },
+  { value: 5, label: '立即' },
 ];
 
 const QUICK_DUE_TIMES = [
@@ -892,8 +893,8 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
 
         {/* 新建事项默认优先级 */}
         <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
-          <span className="text-[11px] text-slate-300">新建事项默认优先级</span>
-          <div className="flex gap-1">
+          <span className="shrink-0 text-[11px] text-slate-300">新建事项默认优先级</span>
+          <div className="flex flex-wrap justify-end gap-1">
             {PRIORITY_OPTIONS.map((p) => (
               <button
                 key={p.value}

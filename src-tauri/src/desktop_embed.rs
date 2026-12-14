@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -8,7 +9,7 @@ use core::ffi::c_void;
 #[cfg(target_os = "windows")]
 use windows::core::{w, PCWSTR};
 #[cfg(target_os = "windows")]
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
@@ -17,10 +18,14 @@ use windows::Win32::Graphics::Dwm::{
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
-    EnumFontFamiliesExW, GetDC, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
-    DEFAULT_CHARSET, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumFontFamiliesExW, GetDC,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, HBRUSH, LOGFONTW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
     MONITOR_DEFAULTTOPRIMARY, TEXTMETRICW,
 };
+#[cfg(target_os = "windows")]
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Threading::GetCurrentProcessId;
 #[cfg(target_os = "windows")]
@@ -36,18 +41,21 @@ use windows::Win32::UI::Shell::{
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, EnumWindows, FindWindowExW,
-    FindWindowW, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetParent,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, IsZoomed, SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint,
-    GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_OWNER, HWND_BOTTOM,
-    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE,
-    SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY, WM_SIZING,
-    WM_SYSCOMMAND, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
-    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_THICKFRAME,
+    BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
+    EndDeferWindowPos, EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetClassNameW,
+    GetCursorPos, GetForegroundWindow, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, RegisterClassW,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+    WindowFromPoint, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE,
+    GWLP_HWNDPARENT, GW_OWNER, HICON, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    IDC_ARROW, MA_NOACTIVATE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+    WM_MOUSEACTIVATE, WM_MOVING, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
+    WM_WINDOWPOSCHANGING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
+    WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -65,6 +73,7 @@ pub struct DockStatePayload {
     pub widget_id: String,
     pub edge: Option<DockEdge>,
     pub collapsed: bool,
+    pub hide_bar: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +100,7 @@ impl Default for NativeInteractionConfig {
         Self {
             edge_hide_enabled: true,
             edge_peek_px: 6,
-            edge_hide_delay_ms: 320,
+            edge_hide_delay_ms: 300,
             edge_hide_on_outside_click: true,
             edge_hide_suppress_mode: EdgeHideSuppressMode::FullscreenOnly,
             magnetic_snap_enabled: true,
@@ -115,8 +124,10 @@ pub struct EmbedState {
     pub popup_open: bool,
     pub docked_edge: Option<DockEdge>,
     pub dock_collapsed: bool,
+    pub dock_hide_bar: bool,
     pub dock_animating: bool,
     pub dock_popped_topmost: bool,
+    pub accent_rgb: (u8, u8, u8),
     pub expanded_rect: Option<(i32, i32, i32, i32)>,
     pub drag_anchor: Option<(i32, i32, i32, i32, i32, i32)>,
     /// 绑定组整体拖动时，同组其他窗口相对当前窗口的偏移与尺寸：(hwnd_key, off_x, off_y, width, height)
@@ -129,6 +140,53 @@ pub struct EmbedState {
 static WINDOW_EMBED_STATES: OnceLock<Mutex<HashMap<isize, EmbedState>>> = OnceLock::new();
 static NATIVE_INTERACTION_CFG: OnceLock<Mutex<NativeInteractionConfig>> = OnceLock::new();
 static APP_HANDLE_CELL: OnceLock<AppHandle> = OnceLock::new();
+static WIDGET_ACCENT_COLORS: OnceLock<Mutex<HashMap<String, (u8, u8, u8)>>> = OnceLock::new();
+
+fn accent_color_map() -> &'static Mutex<HashMap<String, (u8, u8, u8)>> {
+    WIDGET_ACCENT_COLORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
+    let cleaned = hex.trim().trim_start_matches('#');
+    if cleaned.len() == 6 {
+        let r = u8::from_str_radix(&cleaned[0..2], 16).ok();
+        let g = u8::from_str_radix(&cleaned[2..4], 16).ok();
+        let b = u8::from_str_radix(&cleaned[4..6], 16).ok();
+        if let (Some(r), Some(g), Some(b)) = (r, g, b) {
+            return (r, g, b);
+        }
+    } else if cleaned.len() == 3 {
+        let r = u8::from_str_radix(&cleaned[0..1], 16).ok();
+        let g = u8::from_str_radix(&cleaned[1..2], 16).ok();
+        let b = u8::from_str_radix(&cleaned[2..3], 16).ok();
+        if let (Some(r), Some(g), Some(b)) = (r, g, b) {
+            return (r * 17, g * 17, b * 17);
+        }
+    }
+    (244, 194, 215)
+}
+
+pub fn set_widget_accent_color(widget_id: &str, hex: &str) {
+    let rgb = parse_hex_rgb(hex);
+    if let Ok(mut cmap) = accent_color_map().lock() {
+        cmap.insert(widget_id.to_string(), rgb);
+    }
+    if let Ok(mut map) = state_map().lock() {
+        for st in map.values_mut() {
+            if st.widget_id == widget_id {
+                st.accent_rgb = rgb;
+            }
+        }
+    }
+}
+
+fn get_widget_accent_rgb(widget_id: &str) -> (u8, u8, u8) {
+    accent_color_map()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(widget_id).copied())
+        .unwrap_or((244, 194, 215))
+}
 
 fn state_map() -> &'static Mutex<HashMap<isize, EmbedState>> {
     WINDOW_EMBED_STATES.get_or_init(|| Mutex::new(HashMap::new()))
@@ -325,6 +383,141 @@ pub fn is_foreground_owned_by(hwnd_key: isize) -> bool {
 #[cfg(not(target_os = "windows"))]
 pub fn is_foreground_owned_by(_hwnd_key: isize) -> bool {
     false
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_left_button_down_over_our_process() -> bool {
+    unsafe {
+        let down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+        if !down {
+            return false;
+        }
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        is_point_in_our_process(pt, GetCurrentProcessId())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_left_button_down_over_our_process() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn get_window_monitor_work_area_logical(
+    window: &WebviewWindow,
+) -> Option<(f64, f64, f64, f64, f64)> {
+    let hwnd = raw_hwnd_from_window(window).ok()?;
+    let (_, work) = monitor_rects_for_hwnd(hwnd)?;
+    let sf = (window_dpi_scale(hwnd) as f64).max(1.0);
+    Some((
+        work.left as f64 / sf,
+        work.top as f64 / sf,
+        work.right as f64 / sf,
+        work.bottom as f64 / sf,
+        sf,
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_window_monitor_work_area_logical(
+    _window: &WebviewWindow,
+) -> Option<(f64, f64, f64, f64, f64)> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn configure_popover_window_on_main_thread(window: &WebviewWindow) {
+    let win_c = window.clone();
+    let _ = window.run_on_main_thread(move || unsafe {
+        if let Ok(hwnd) = raw_hwnd_from_window(&win_c) {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let new_ex_style =
+                (ex_style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+            if new_ex_style != ex_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex_style);
+            }
+            let disable_transitions = BOOL(1);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &disable_transitions as *const _ as *const c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+            let no_round = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &no_round as *const _ as *const c_void,
+                std::mem::size_of_val(&no_round) as u32,
+            );
+            let border_none: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &border_none as *const _ as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn configure_popover_window_on_main_thread(_window: &WebviewWindow) {}
+
+#[cfg(target_os = "windows")]
+pub fn set_popover_bounds_atomic_on_main_thread(
+    window: &WebviewWindow,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+    show_and_focus: bool,
+) {
+    let win_c = window.clone();
+    let sf = scale.max(1.0);
+    let px = (x * sf).round() as i32;
+    let py = (y * sf).round() as i32;
+    let pw = (width * sf).round().max(40.0) as i32;
+    let ph = (height * sf).round().max(40.0) as i32;
+    let _ = window.run_on_main_thread(move || unsafe {
+        if let Ok(hwnd) = raw_hwnd_from_window(&win_c) {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, px, py, pw, ph, SWP_NOACTIVATE);
+            let mut wr = RECT::default();
+            if GetWindowRect(hwnd, &mut wr).is_ok() {
+                let actual_w = wr.right - wr.left;
+                let actual_h = wr.bottom - wr.top;
+                if (actual_w - pw).abs() > 1 || (actual_h - ph).abs() > 1 {
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, px, py, pw, ph, SWP_NOACTIVATE);
+                }
+            }
+            if show_and_focus {
+                let _ = win_c.show();
+                let _ = win_c.set_focus();
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_popover_bounds_atomic_on_main_thread(
+    window: &WebviewWindow,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    _scale: f64,
+    show_and_focus: bool,
+) {
+    let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
+    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(width, height)));
+    if show_and_focus {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -790,11 +983,17 @@ unsafe extern "system" fn desktop_subclass_proc(
 
             let mut restore_items: Vec<(isize, bool)> = Vec::new();
             let mut raise_items: Vec<isize> = Vec::new();
+            let mut hide_strip_gid: Option<String> = None;
+            let mut clear_bar_ids: Vec<String> = Vec::new();
             if let Ok(mut map) = state_map().lock() {
                 for &(sk, _, _, _, _) in &sibling_offsets {
                     if let Some(sst) = map.get_mut(&sk) {
                         sst.is_moving_sizing = true;
                         sst.dock_collapsed = false;
+                        if sst.dock_hide_bar {
+                            sst.dock_hide_bar = false;
+                            clear_bar_ids.push(sst.widget_id.clone());
+                        }
                         sst.dock_animating = false;
                         if sst.dock_popped_topmost {
                             sst.dock_popped_topmost = false;
@@ -806,10 +1005,15 @@ unsafe extern "system" fn desktop_subclass_proc(
                     }
                 }
                 if let Some(st) = map.get_mut(&key) {
+                    hide_strip_gid = st.snap_group_id.clone();
                     st.is_moving_sizing = true;
                     st.is_moving_group = false;
                     st.last_group_sync_xy = None;
                     st.dock_collapsed = false;
+                    if st.dock_hide_bar {
+                        st.dock_hide_bar = false;
+                        clear_bar_ids.push(st.widget_id.clone());
+                    }
                     st.dock_animating = false;
                     if st.dock_popped_topmost {
                         st.dock_popped_topmost = false;
@@ -824,6 +1028,24 @@ unsafe extern "system" fn desktop_subclass_proc(
                         None
                     };
                     st.group_drag_siblings = sibling_offsets.clone();
+                }
+            }
+            if let Some(ref gid) = hide_strip_gid {
+                hide_group_dock_strip_on_main_thread(gid);
+            }
+            if !clear_bar_ids.is_empty() {
+                if let Some(app) = APP_HANDLE_CELL.get() {
+                    for wid in clear_bar_ids {
+                        let _ = app.emit(
+                            "widget:dock-state",
+                            DockStatePayload {
+                                widget_id: wid,
+                                edge: None,
+                                collapsed: false,
+                                hide_bar: false,
+                            },
+                        );
+                    }
                 }
             }
             for (rk, r_pinned) in restore_items {
@@ -1308,6 +1530,7 @@ pub fn attach_to_desktop_on_main_thread(
             std::mem::size_of::<BOOL>() as u32,
         );
 
+        let accent_rgb = get_widget_accent_rgb(&widget_id);
         let (need_subclass, is_popped_topmost) = {
             let mut map = state_map()
                 .lock()
@@ -1325,8 +1548,10 @@ pub fn attach_to_desktop_on_main_thread(
                 popup_open: false,
                 docked_edge: None,
                 dock_collapsed: false,
+                dock_hide_bar: false,
                 dock_animating: false,
                 dock_popped_topmost: false,
+                accent_rgb,
                 expanded_rect: None,
                 drag_anchor: None,
                 group_drag_siblings: Vec::new(),
@@ -1337,6 +1562,7 @@ pub fn attach_to_desktop_on_main_thread(
             entry.widget_id = widget_id;
             entry.pinned = pinned;
             entry.widget_edge_hide = widget_edge_hide;
+            entry.accent_rgb = accent_rgb;
             let popped = entry.dock_popped_topmost;
             if !entry.subclassed {
                 entry.subclassed = true;
@@ -1417,9 +1643,18 @@ pub fn set_window_visibility_controlled(window: &WebviewWindow, visible: bool) -
         .run_on_main_thread(move || {
             if let Ok(hwnd) = raw_hwnd_from_window(&win_clone) {
                 let key = hwnd.0 as isize;
+                let mut hide_gid: Option<String> = None;
+                let mut reset_wid: Option<String> = None;
                 if let Ok(mut map) = state_map().lock() {
                     if let Some(st) = map.get_mut(&key) {
                         st.allow_hide = !visible;
+                        if !visible {
+                            if st.dock_hide_bar {
+                                st.dock_hide_bar = false;
+                                reset_wid = Some(st.widget_id.clone());
+                            }
+                            hide_gid = st.snap_group_id.clone();
+                        }
                     }
                 }
                 if visible {
@@ -1433,6 +1668,24 @@ pub fn set_window_visibility_controlled(window: &WebviewWindow, visible: bool) -
                         }
                     }
                 } else {
+                    if let Some(ref gid) = hide_gid {
+                        unsafe {
+                            hide_group_dock_strip_on_main_thread(gid);
+                        }
+                    }
+                    if let Some(wid) = reset_wid {
+                        if let Some(app) = APP_HANDLE_CELL.get() {
+                            let _ = app.emit(
+                                "widget:dock-state",
+                                DockStatePayload {
+                                    widget_id: wid,
+                                    edge: None,
+                                    collapsed: false,
+                                    hide_bar: false,
+                                },
+                            );
+                        }
+                    }
                     let _ = win_clone.hide();
                 }
             }
@@ -1461,7 +1714,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
     let key = hwnd.0 as isize;
 
     // 收集同一绑定组的所有成员（未绑定时仅含当前窗口）
-    let (members, effective_enabled, any_busy) = {
+    let (members, gid_opt, effective_enabled, any_busy) = {
         let Ok(map) = state_map().lock() else {
             return;
         };
@@ -1491,7 +1744,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
         };
         let eff = cfg.edge_hide_enabled && list.iter().all(|m| m.2);
         let busy = list.iter().any(|m| m.3);
-        (list, eff, busy)
+        (list, gid, eff, busy)
     };
 
     if any_busy && effective_enabled {
@@ -1513,6 +1766,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                     let pinned = st.pinned;
                     st.docked_edge = None;
                     st.dock_collapsed = false;
+                    st.dock_hide_bar = false;
                     st.dock_animating = false;
                     st.dock_popped_topmost = false;
                     st.expanded_rect = None;
@@ -1535,8 +1789,12 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                 }
             })
             .collect();
-        if !restore_actions.is_empty() {
+        let gid_for_hide = gid_opt.clone();
+        if !restore_actions.is_empty() || gid_for_hide.is_some() {
             let _ = window.run_on_main_thread(move || unsafe {
+                if let Some(ref gid) = gid_for_hide {
+                    hide_group_dock_strip_on_main_thread(gid);
+                }
                 for (mk, xy_opt, was_topmost, pinned) in restore_actions {
                     crate::vibrancy::set_dock_collapsed_on_main_thread(mk, false);
                     if was_topmost {
@@ -1563,6 +1821,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                     widget_id: mwid,
                     edge: None,
                     collapsed: false,
+                    hide_bar: false,
                 },
             );
         }
@@ -1572,6 +1831,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
     let app_clone = app.clone();
     let member_keys: Vec<(isize, String)> =
         members.into_iter().map(|(k, w, _, _)| (k, w)).collect();
+    let gid_for_eval = gid_opt.clone();
     let _ = window.run_on_main_thread(move || unsafe {
         let mut vis_rects: Vec<(isize, String, RECT)> = Vec::new();
         for (mk, mwid) in &member_keys {
@@ -1596,6 +1856,9 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
         let Some((chosen_edge, flush_dx, flush_dy, _g_box)) =
             detect_group_dock_edge(&vis_rects, mon, scale)
         else {
+            if let Some(ref gid) = gid_for_eval {
+                hide_group_dock_strip_on_main_thread(gid);
+            }
             // 仅刷新边界与清除停靠
             let mut flushed_map: Vec<(isize, String, (i32, i32, i32, i32))> = Vec::new();
             for (mk, mwid, r) in vis_rects {
@@ -1608,6 +1871,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                     if let Some(st) = map.get_mut(mk) {
                         st.docked_edge = None;
                         st.dock_collapsed = false;
+                        st.dock_hide_bar = false;
                         if st.dock_popped_topmost {
                             st.dock_popped_topmost = false;
                             release_zorder.push((*mk, st.pinned));
@@ -1627,6 +1891,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                         widget_id: mwid,
                         edge: None,
                         collapsed: false,
+                        hide_bar: false,
                     },
                 );
             }
@@ -1659,6 +1924,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                 if let Some(st) = map.get_mut(mk) {
                     st.docked_edge = Some(chosen_edge);
                     st.dock_collapsed = false;
+                    st.dock_hide_bar = false;
                     st.expanded_rect = Some(*flushed);
                     st.last_hover_ms = ts;
                 }
@@ -1672,6 +1938,7 @@ pub fn evaluate_window_edge_dock(app: &AppHandle, widget_id: &str) {
                     widget_id: mwid,
                     edge: Some(chosen_edge),
                     collapsed: false,
+                    hide_bar: false,
                 },
             );
         }
@@ -1763,6 +2030,7 @@ pub fn get_widget_dock_state_snapshot(widget_id: &str) -> DockStatePayload {
                     widget_id: widget_id.to_string(),
                     edge: st.docked_edge,
                     collapsed: st.dock_collapsed,
+                    hide_bar: st.dock_hide_bar,
                 };
             }
         }
@@ -1771,6 +2039,478 @@ pub fn get_widget_dock_state_snapshot(widget_id: &str) -> DockStatePayload {
         widget_id: widget_id.to_string(),
         edge: None,
         collapsed: false,
+        hide_bar: false,
+    }
+}
+
+fn compute_peek_and_arc_phys(edge_peek_px: i32, scale: f32) -> (i32, i32) {
+    let peek_clamped = edge_peek_px.clamp(0, 15);
+    if peek_clamped == 0 {
+        return (0, 0);
+    }
+    let peek_logical = peek_clamped as f32;
+    let peek_phys = (peek_logical * scale).round().max(1.0) as i32;
+    let arc_long_logical = (peek_logical * 1.8).round().max(4.0);
+    let arc_long_phys = (arc_long_logical * scale).round().max(4.0) as i32;
+    (peek_phys, arc_long_phys)
+}
+
+fn compute_group_collapse_delta(
+    edge: DockEdge,
+    mon: (i32, i32, i32, i32),
+    group_box: (i32, i32, i32, i32),
+    peek_phys: i32,
+    use_group_strip: bool,
+) -> (i32, i32) {
+    let effective_peek = if use_group_strip { 0 } else { peek_phys };
+    let (ml, mt, mr, mb) = mon;
+    let (gl, gt, gr, gb) = group_box;
+    match edge {
+        DockEdge::Left => ((ml + effective_peek) - gr, 0),
+        DockEdge::Right => ((mr - effective_peek) - gl, 0),
+        DockEdge::Top => (0, (mt + effective_peek) - gb),
+        DockEdge::Bottom => (0, (mb - effective_peek) - gt),
+    }
+}
+
+fn compute_group_strip_rect(
+    edge: DockEdge,
+    mon: (i32, i32, i32, i32),
+    group_box: (i32, i32, i32, i32),
+    peek_phys: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    if peek_phys <= 0 {
+        return None;
+    }
+    let (ml, mt, mr, mb) = mon;
+    let (gl, gt, gr, gb) = group_box;
+    let peek = peek_phys;
+    match edge {
+        DockEdge::Left => {
+            let y1 = gt.clamp(mt, mb);
+            let y2 = gb.clamp(mt, mb);
+            if y2 <= y1 {
+                return None;
+            }
+            Some((ml, y1, peek, y2 - y1))
+        }
+        DockEdge::Right => {
+            let y1 = gt.clamp(mt, mb);
+            let y2 = gb.clamp(mt, mb);
+            if y2 <= y1 {
+                return None;
+            }
+            Some((mr - peek, y1, peek, y2 - y1))
+        }
+        DockEdge::Top => {
+            let x1 = gl.clamp(ml, mr);
+            let x2 = gr.clamp(ml, mr);
+            if x2 <= x1 {
+                return None;
+            }
+            Some((x1, mt, x2 - x1, peek))
+        }
+        DockEdge::Bottom => {
+            let x1 = gl.clamp(ml, mr);
+            let x2 = gr.clamp(ml, mr);
+            if x2 <= x1 {
+                return None;
+            }
+            Some((x1, mb - peek, x2 - x1, peek))
+        }
+    }
+}
+
+fn render_dock_strip_bgra(
+    width: i32,
+    height: i32,
+    edge: DockEdge,
+    peek_phys: i32,
+    arc_long_phys: i32,
+    accent_rgb: (u8, u8, u8),
+) -> Vec<u8> {
+    let w = width.max(1) as usize;
+    let h = height.max(1) as usize;
+    let mut buf = vec![0u8; w * h * 4];
+    let (r, g, b) = accent_rgb;
+    let base_alpha = 0.46_f32;
+
+    let (rx, ry) = match edge {
+        DockEdge::Left | DockEdge::Right => (
+            (peek_phys.max(1) as f32).min(width as f32),
+            (arc_long_phys.max(1) as f32).min((height as f32) * 0.5),
+        ),
+        DockEdge::Top | DockEdge::Bottom => (
+            (arc_long_phys.max(1) as f32).min((width as f32) * 0.5),
+            (peek_phys.max(1) as f32).min(height as f32),
+        ),
+    };
+
+    for py in 0..h {
+        for px in 0..w {
+            let mut cov = 0.0_f32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let fx = px as f32 + (sx as f32 + 0.5) * 0.25;
+                    let fy = py as f32 + (sy as f32 + 0.5) * 0.25;
+                    let inside = match edge {
+                        DockEdge::Left => {
+                            let dx = fx - (width as f32 - rx);
+                            if dx > 0.0 && fy < ry {
+                                let dy = ry - fy;
+                                (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0
+                            } else if dx > 0.0 && fy > height as f32 - ry {
+                                let dy = fy - (height as f32 - ry);
+                                (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0
+                            } else {
+                                true
+                            }
+                        }
+                        DockEdge::Right => {
+                            let dx = rx - fx;
+                            if dx > 0.0 && fy < ry {
+                                let dy = ry - fy;
+                                (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0
+                            } else if dx > 0.0 && fy > height as f32 - ry {
+                                let dy = fy - (height as f32 - ry);
+                                (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0
+                            } else {
+                                true
+                            }
+                        }
+                        DockEdge::Top => {
+                            let dy = fy - (height as f32 - ry);
+                            if dy > 0.0 && fx < rx {
+                                let dx = rx - fx;
+                                (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0
+                            } else if dy > 0.0 && fx > width as f32 - rx {
+                                let dx = fx - (width as f32 - rx);
+                                (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0
+                            } else {
+                                true
+                            }
+                        }
+                        DockEdge::Bottom => {
+                            let dy = ry - fy;
+                            if dy > 0.0 && fx < rx {
+                                let dx = rx - fx;
+                                (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0
+                            } else if dy > 0.0 && fx > width as f32 - rx {
+                                let dx = fx - (width as f32 - rx);
+                                (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0
+                            } else {
+                                true
+                            }
+                        }
+                    };
+                    if inside {
+                        cov += 1.0;
+                    }
+                }
+            }
+            let a_byte = ((cov / 16.0) * base_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            let idx = (py * w + px) * 4;
+            if a_byte == 0 {
+                buf[idx] = 0;
+                buf[idx + 1] = 0;
+                buf[idx + 2] = 0;
+                buf[idx + 3] = 0;
+            } else {
+                let af = a_byte as f32 / 255.0;
+                buf[idx] = ((b as f32) * af).round().clamp(0.0, 255.0) as u8;
+                buf[idx + 1] = ((g as f32) * af).round().clamp(0.0, 255.0) as u8;
+                buf[idx + 2] = ((r as f32) * af).round().clamp(0.0, 255.0) as u8;
+                buf[idx + 3] = a_byte;
+            }
+        }
+    }
+    buf
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GroupStripSpec {
+    group_id: String,
+    edge: DockEdge,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    peek_phys: i32,
+    arc_long_phys: i32,
+    accent_rgb: (u8, u8, u8),
+    pinned: bool,
+}
+
+#[cfg(target_os = "windows")]
+struct GroupDockStripState {
+    hwnd_key: isize,
+    visible: bool,
+    allow_hide: bool,
+    pinned: bool,
+    last_spec: Option<GroupStripSpec>,
+}
+
+#[cfg(target_os = "windows")]
+static GROUP_DOCK_STRIPS: OnceLock<Mutex<HashMap<String, GroupDockStripState>>> = OnceLock::new();
+
+#[cfg(target_os = "windows")]
+static GROUP_STRIP_CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+fn group_strip_map() -> &'static Mutex<HashMap<String, GroupDockStripState>> {
+    GROUP_DOCK_STRIPS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn dock_strip_wnd_proc(
+    hwnd: HWND,
+    u_msg: u32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    match u_msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_WINDOWPOSCHANGING => {
+            if l_param.0 != 0 {
+                let key = hwnd.0 as isize;
+                let info = group_strip_map().lock().ok().and_then(|map| {
+                    map.values()
+                        .find(|s| s.hwnd_key == key)
+                        .map(|s| (s.allow_hide, s.pinned))
+                });
+                if let Some((allow_hide, pinned)) = info {
+                    let wp = &mut *(l_param.0 as *mut WINDOWPOS);
+                    if !allow_hide {
+                        wp.flags &= !SWP_HIDEWINDOW;
+                    }
+                    if pinned {
+                        wp.hwndInsertAfter = HWND_BOTTOM;
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, u_msg, w_param, l_param)
+        }
+        WM_NCDESTROY => {
+            let key = hwnd.0 as isize;
+            if let Ok(mut map) = group_strip_map().lock() {
+                map.retain(|_, s| s.hwnd_key != key);
+            }
+            DefWindowProcW(hwnd, u_msg, w_param, l_param)
+        }
+        _ => DefWindowProcW(hwnd, u_msg, w_param, l_param),
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn show_or_update_group_dock_strip_on_main_thread(spec: &GroupStripSpec) {
+    let class_name = w!("VikunjaGroupDockStripWnd");
+    let hinst = GetModuleHandleW(None).unwrap_or_default();
+    if !GROUP_STRIP_CLASS_REGISTERED.swap(true, Ordering::SeqCst) {
+        let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(dock_strip_wnd_proc),
+            hInstance: hinst.into(),
+            hIcon: HICON::default(),
+            hCursor: cursor,
+            hbrBackground: HBRUSH::default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+    }
+
+    let existing_hwnd = group_strip_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&spec.group_id).map(|s| s.hwnd_key));
+
+    let hwnd = if let Some(k) = existing_hwnd {
+        HWND(k as *mut c_void)
+    } else {
+        let Ok(created) = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name,
+            w!("VikunjaDockStrip"),
+            WS_POPUP,
+            spec.x,
+            spec.y,
+            spec.width,
+            spec.height,
+            None,
+            None,
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+        let disable_transitions = BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            created,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disable_transitions as *const _ as *const c_void,
+            std::mem::size_of::<BOOL>() as u32,
+        );
+        let no_round = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            created,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &no_round as *const _ as *const c_void,
+            std::mem::size_of_val(&no_round) as u32,
+        );
+        let border_none: u32 = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            created,
+            DWMWA_BORDER_COLOR,
+            &border_none as *const _ as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if let Some(shelldll) = find_shelldll_defview() {
+            SetWindowLongPtrW(created, GWLP_HWNDPARENT, shelldll.0 as isize);
+        }
+        if let Ok(mut map) = group_strip_map().lock() {
+            map.insert(
+                spec.group_id.clone(),
+                GroupDockStripState {
+                    hwnd_key: created.0 as isize,
+                    visible: false,
+                    allow_hide: true,
+                    pinned: spec.pinned,
+                    last_spec: None,
+                },
+            );
+        }
+        created
+    };
+
+    let bgra = render_dock_strip_bgra(
+        spec.width,
+        spec.height,
+        spec.edge,
+        spec.peek_phys,
+        spec.arc_long_phys,
+        spec.accent_rgb,
+    );
+
+    let screen_dc = GetDC(HWND::default());
+    let mem_dc = CreateCompatibleDC(screen_dc);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: spec.width,
+            biHeight: -spec.height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits_ptr: *mut c_void = core::ptr::null_mut();
+    if let Ok(dib) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) {
+        if !bits_ptr.is_null() {
+            core::ptr::copy_nonoverlapping(bgra.as_ptr(), bits_ptr as *mut u8, bgra.len());
+        }
+        let old_obj = SelectObject(mem_dc, dib);
+        let pt_dst = POINT {
+            x: spec.x,
+            y: spec.y,
+        };
+        let size = SIZE {
+            cx: spec.width,
+            cy: spec.height,
+        };
+        let pt_src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            screen_dc,
+            Some(&pt_dst),
+            Some(&size),
+            mem_dc,
+            Some(&pt_src),
+            windows::Win32::Foundation::COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+        SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(dib);
+    }
+    let _ = DeleteDC(mem_dc);
+    ReleaseDC(HWND::default(), screen_dc);
+
+    if let Ok(mut map) = group_strip_map().lock() {
+        if let Some(entry) = map.get_mut(&spec.group_id) {
+            entry.allow_hide = false;
+            entry.visible = true;
+            entry.pinned = spec.pinned;
+            entry.last_spec = Some(spec.clone());
+        }
+    }
+
+    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if spec.pinned {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_BOTTOM,
+            spec.x,
+            spec.y,
+            spec.width,
+            spec.height,
+            SWP_NOACTIVATE,
+        );
+    } else {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            spec.x,
+            spec.y,
+            spec.width,
+            spec.height,
+            SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn hide_group_dock_strip_on_main_thread(group_id: &str) {
+    let hwnd_opt = group_strip_map().lock().ok().and_then(|mut map| {
+        let st = map.get_mut(group_id)?;
+        st.allow_hide = true;
+        st.visible = false;
+        st.last_spec = None;
+        Some(HWND(st.hwnd_key as *mut c_void))
+    });
+    if let Some(hwnd) = hwnd_opt {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_group_dock_strip_on_main_thread(_group_id: &str) {}
+
+#[cfg(target_os = "windows")]
+unsafe fn destroy_group_dock_strip_on_main_thread(group_id: &str) {
+    let hwnd_opt = group_strip_map().lock().ok().and_then(|mut map| {
+        map.remove(group_id)
+            .map(|st| HWND(st.hwnd_key as *mut c_void))
+    });
+    if let Some(hwnd) = hwnd_opt {
+        let _ = DestroyWindow(hwnd);
     }
 }
 
@@ -1859,13 +2599,19 @@ pub fn finalize_startup_widgets_on_main_thread(app: &AppHandle, visible_widget_i
         };
 
         if let Some((edge, mon, flush_dx, flush_dy, (fg_l, fg_t, fg_r, fg_b))) = dock_decision {
-            let peek_phys = ((cfg.edge_peek_px as f32) * scale).round().max(4.0) as i32;
-            let (collapse_dx, collapse_dy) = match edge {
-                DockEdge::Left => ((mon.left + peek_phys) - fg_r, 0),
-                DockEdge::Right => ((mon.right - peek_phys) - fg_l, 0),
-                DockEdge::Top => (0, (mon.top + peek_phys) - fg_b),
-                DockEdge::Bottom => (0, (mon.bottom - peek_phys) - fg_t),
+            let (peek_phys, arc_long_phys) = compute_peek_and_arc_phys(cfg.edge_peek_px, scale);
+            let group_id_opt = match &ukey {
+                DockUnitKey::Group(gid) if members.len() >= 2 => Some(gid.clone()),
+                _ => None,
             };
+            let use_group_strip = group_id_opt.is_some();
+            let (collapse_dx, collapse_dy) = compute_group_collapse_delta(
+                edge,
+                (mon.left, mon.top, mon.right, mon.bottom),
+                (fg_l, fg_t, fg_r, fg_b),
+                peek_phys,
+                use_group_strip,
+            );
 
             let expanded_list: Vec<(isize, (i32, i32, i32, i32))> = members
                 .iter()
@@ -1888,10 +2634,38 @@ pub fn finalize_startup_widgets_on_main_thread(app: &AppHandle, visible_widget_i
                     if let Some(st) = map.get_mut(mk) {
                         st.docked_edge = Some(edge);
                         st.dock_collapsed = true;
+                        st.dock_hide_bar = use_group_strip;
                         st.dock_animating = false;
                         st.dock_popped_topmost = false;
                         st.expanded_rect = Some(*flushed);
                         st.last_hover_ms = ts;
+                    }
+                }
+            }
+
+            if let Some(ref gid) = group_id_opt {
+                if let Some((sx, sy, sw, sh)) = compute_group_strip_rect(
+                    edge,
+                    (mon.left, mon.top, mon.right, mon.bottom),
+                    (fg_l, fg_t, fg_r, fg_b),
+                    peek_phys,
+                ) {
+                    let accent_rgb = get_widget_accent_rgb(&members[0].widget_id);
+                    let any_pinned = members.iter().any(|m| m.pinned);
+                    let spec = GroupStripSpec {
+                        group_id: gid.clone(),
+                        edge,
+                        x: sx,
+                        y: sy,
+                        width: sw,
+                        height: sh,
+                        peek_phys,
+                        arc_long_phys,
+                        accent_rgb,
+                        pinned: any_pinned,
+                    };
+                    unsafe {
+                        show_or_update_group_dock_strip_on_main_thread(&spec);
                     }
                 }
             }
@@ -1930,6 +2704,7 @@ pub fn finalize_startup_widgets_on_main_thread(app: &AppHandle, visible_widget_i
                         widget_id: m.widget_id.clone(),
                         edge: Some(edge),
                         collapsed: true,
+                        hide_bar: use_group_strip,
                     },
                 );
             }
@@ -2440,12 +3215,33 @@ async fn animate_group_positions(
     edge: DockEdge,
     to_collapsed: bool,
     promote_topmost: bool,
+    group_id: Option<String>,
+    strip_spec: Option<GroupStripSpec>,
 ) {
     if items.is_empty() {
         return;
     }
 
+    let host_win = items
+        .iter()
+        .find_map(|it| app.get_webview_window(&it.widget_id));
+
     if !to_collapsed {
+        if let Some(ref gid) = group_id {
+            if let Some(ref win) = host_win {
+                let gid_c = gid.clone();
+                let _ = win.run_on_main_thread(move || unsafe {
+                    hide_group_dock_strip_on_main_thread(&gid_c);
+                });
+            }
+        }
+        if let Ok(mut map) = state_map().lock() {
+            for item in &items {
+                if let Some(st) = map.get_mut(&item.key) {
+                    st.dock_hide_bar = false;
+                }
+            }
+        }
         for item in &items {
             let _ = app.emit(
                 "widget:dock-state",
@@ -2453,15 +3249,12 @@ async fn animate_group_positions(
                     widget_id: item.widget_id.clone(),
                     edge: Some(edge),
                     collapsed: false,
+                    hide_bar: false,
                 },
             );
         }
         tokio::time::sleep(Duration::from_millis(16)).await;
     }
-
-    let host_win = items
-        .iter()
-        .find_map(|it| app.get_webview_window(&it.widget_id));
 
     if !to_collapsed && promote_topmost {
         let pre_keys: Vec<isize> = items.iter().map(|it| it.key).collect();
@@ -2552,6 +3345,7 @@ async fn animate_group_positions(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
+    let use_strip = to_collapsed && strip_spec.is_some();
     let ts = now_ms();
     let mut collapse_restore: Vec<(isize, bool)> = Vec::new();
     if let Ok(mut map) = state_map().lock() {
@@ -2559,6 +3353,7 @@ async fn animate_group_positions(
             if let Some(st) = map.get_mut(&it.key) {
                 st.dock_animating = false;
                 st.dock_collapsed = to_collapsed;
+                st.dock_hide_bar = use_strip;
                 st.last_hover_ms = ts;
                 if to_collapsed && st.dock_popped_topmost {
                     st.dock_popped_topmost = false;
@@ -2573,15 +3368,35 @@ async fn animate_group_positions(
     } else {
         Vec::new()
     };
+    let final_moves: Vec<(isize, i32, i32)> = if to_collapsed {
+        items.iter().map(|it| (it.key, it.to_xy.0, it.to_xy.1)).collect()
+    } else {
+        Vec::new()
+    };
 
-    if !collapse_restore.is_empty() || !collapse_keys.is_empty() {
+    if !collapse_restore.is_empty() || !collapse_keys.is_empty() || strip_spec.is_some() {
         if let Some(ref win) = host_win {
+            let spec_c = strip_spec.clone();
             let _ = win.run_on_main_thread(move || unsafe {
+                for (k, tx, ty) in final_moves {
+                    let _ = SetWindowPos(
+                        HWND(k as *mut c_void),
+                        HWND::default(),
+                        tx,
+                        ty,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
                 for k in collapse_keys {
                     crate::vibrancy::set_dock_collapsed_on_main_thread(k, true);
                 }
                 for (k, pinned) in collapse_restore {
                     restore_hwnd_normal_zorder(HWND(k as *mut c_void), pinned);
+                }
+                if let Some(ref spec) = spec_c {
+                    show_or_update_group_dock_strip_on_main_thread(spec);
                 }
             });
         }
@@ -2595,6 +3410,7 @@ async fn animate_group_positions(
                     widget_id: it.widget_id,
                     edge: Some(edge),
                     collapsed: true,
+                    hide_bar: use_strip,
                 },
             );
         }
@@ -2642,10 +3458,6 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                 Err(_) => continue,
             };
 
-            if snapshots.is_empty() {
-                continue;
-            }
-
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt) }.is_err() {
                 continue;
@@ -2654,16 +3466,27 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
 
             // 按绑定组聚合：同组视图作为一个整体一起隐藏和弹出
             let mut units: HashMap<DockUnitKey, Vec<(isize, EmbedState)>> = HashMap::new();
+            let mut live_group_ids: HashSet<String> = HashSet::new();
             for (k, st) in snapshots {
                 let ukey = match st.snap_group_id.clone() {
-                    Some(gid) => DockUnitKey::Group(gid),
+                    Some(gid) => {
+                        live_group_ids.insert(gid.clone());
+                        DockUnitKey::Group(gid)
+                    }
                     None => DockUnitKey::Single(k),
                 };
                 units.entry(ukey).or_default().push((k, st));
             }
 
-            for (_ukey, members) in units {
+            let mut desired_group_strips: HashMap<String, GroupStripSpec> = HashMap::new();
+            let mut busy_group_ids: HashSet<String> = HashSet::new();
+            let mut single_collapse_sync: Vec<(isize, i32, i32)> = Vec::new();
+
+            for (ukey, members) in units {
                 if members.iter().any(|(_, st)| st.is_moving_sizing || st.dock_animating) {
+                    if let DockUnitKey::Group(ref gid) = ukey {
+                        busy_group_ids.insert(gid.clone());
+                    }
                     continue;
                 }
                 let Some(edge) = members.iter().find_map(|(_, st)| st.docked_edge) else {
@@ -2689,9 +3512,13 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                     continue;
                 }
 
+                let group_id_opt = match &ukey {
+                    DockUnitKey::Group(gid) if active.len() >= 2 => Some(gid.clone()),
+                    _ => None,
+                };
                 let mon = active[0].3;
                 let scale = active[0].4;
-                let peek_phys = ((cfg.edge_peek_px as f32) * scale).round().max(4.0) as i32;
+                let (peek_phys, arc_long_phys) = compute_peek_and_arc_phys(cfg.edge_peek_px, scale);
                 let effective_edge_hide =
                     cfg.edge_hide_enabled && active.iter().all(|(_, st, _, _, _)| st.widget_edge_hide);
                 let any_collapsed = active.iter().any(|(_, st, _, _, _)| st.dock_collapsed);
@@ -2718,8 +3545,12 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                                 }
                             }
                             let app_c = app.clone();
+                            let gid_c = group_id_opt.clone();
                             tauri::async_runtime::spawn(async move {
-                                animate_group_positions(&app_c, anim_items, edge, false, false).await;
+                                animate_group_positions(
+                                    &app_c, anim_items, edge, false, false, gid_c, None,
+                                )
+                                .await;
                             });
                         }
                     }
@@ -2740,6 +3571,32 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                         g_top = g_top.min(ey);
                         g_right = g_right.max(er);
                         g_bottom = g_bottom.max(eb);
+                    }
+
+                    let any_pinned = active.iter().any(|(_, st, _, _, _)| st.pinned);
+                    if let Some(ref gid) = group_id_opt {
+                        if let Some((sx, sy, sw, sh)) = compute_group_strip_rect(
+                            edge,
+                            (mon.left, mon.top, mon.right, mon.bottom),
+                            (g_left, g_top, g_right, g_bottom),
+                            peek_phys,
+                        ) {
+                            desired_group_strips.insert(
+                                gid.clone(),
+                                GroupStripSpec {
+                                    group_id: gid.clone(),
+                                    edge,
+                                    x: sx,
+                                    y: sy,
+                                    width: sw,
+                                    height: sh,
+                                    peek_phys,
+                                    arc_long_phys,
+                                    accent_rgb: active[0].1.accent_rgb,
+                                    pinned: any_pinned,
+                                },
+                            );
+                        }
                     }
 
                     let in_trigger = match edge {
@@ -2769,7 +3626,6 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                         }
                     };
 
-                    let any_pinned = active.iter().any(|(_, st, _, _, _)| st.pinned);
                     let suppress_popout = in_trigger
                         && cfg.edge_hide_suppress_mode != EdgeHideSuppressMode::None
                         && unsafe {
@@ -2790,6 +3646,9 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                             });
 
                     if hover_ok {
+                        if let Some(ref gid) = group_id_opt {
+                            desired_group_strips.remove(gid);
+                        }
                         let anim_items: Vec<GroupAnimItem> = active
                             .iter()
                             .map(|(k, st, cur, _, _)| {
@@ -2812,9 +3671,30 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                             }
                         }
                         let app_c = app.clone();
+                        let gid_c = group_id_opt.clone();
                         tauri::async_runtime::spawn(async move {
-                            animate_group_positions(&app_c, anim_items, edge, false, true).await;
+                            animate_group_positions(
+                                &app_c, anim_items, edge, false, true, gid_c, None,
+                            )
+                            .await;
                         });
+                    } else if group_id_opt.is_none() && active.len() == 1 {
+                        let (k, st, cur, _, _) = &active[0];
+                        let (ex, ey, er, eb) = st
+                            .expanded_rect
+                            .unwrap_or((cur.left, cur.top, cur.right, cur.bottom));
+                        let (cdx, cdy) = compute_group_collapse_delta(
+                            edge,
+                            (mon.left, mon.top, mon.right, mon.bottom),
+                            (ex, ey, er, eb),
+                            peek_phys,
+                            false,
+                        );
+                        let target_x = ex + cdx;
+                        let target_y = ey + cdy;
+                        if (cur.left - target_x).abs() > 1 || (cur.top - target_y).abs() > 1 {
+                            single_collapse_sync.push((*k, target_x, target_y));
+                        }
                     }
                 } else {
                     let margin = (10.0 * scale).round() as i32;
@@ -2856,12 +3736,34 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                             }
                         }
                     } else if elapsed_outside >= cfg.edge_hide_delay_ms || outside_click_retract {
-                        let (dx, dy) = match edge {
-                            DockEdge::Left => ((mon.left + peek_phys) - g_right, 0),
-                            DockEdge::Right => ((mon.right - peek_phys) - g_left, 0),
-                            DockEdge::Top => (0, (mon.top + peek_phys) - g_bottom),
-                            DockEdge::Bottom => (0, (mon.bottom - peek_phys) - g_top),
-                        };
+                        let use_group_strip = group_id_opt.is_some();
+                        let (dx, dy) = compute_group_collapse_delta(
+                            edge,
+                            (mon.left, mon.top, mon.right, mon.bottom),
+                            (g_left, g_top, g_right, g_bottom),
+                            peek_phys,
+                            use_group_strip,
+                        );
+                        let next_strip_spec = group_id_opt.as_ref().and_then(|gid| {
+                            let (sx, sy, sw, sh) = compute_group_strip_rect(
+                                edge,
+                                (mon.left, mon.top, mon.right, mon.bottom),
+                                (g_left, g_top, g_right, g_bottom),
+                                peek_phys,
+                            )?;
+                            Some(GroupStripSpec {
+                                group_id: gid.clone(),
+                                edge,
+                                x: sx,
+                                y: sy,
+                                width: sw,
+                                height: sh,
+                                peek_phys,
+                                arc_long_phys,
+                                accent_rgb: active[0].1.accent_rgb,
+                                pinned: active.iter().any(|(_, st, _, _, _)| st.pinned),
+                            })
+                        });
 
                         let anim_items: Vec<GroupAnimItem> = active
                             .iter()
@@ -2884,11 +3786,76 @@ pub fn start_edge_dock_daemon(app: AppHandle) {
                         }
 
                         let app_c = app.clone();
+                        let gid_c = group_id_opt.clone();
                         tauri::async_runtime::spawn(async move {
-                            animate_group_positions(&app_c, anim_items, edge, true, false).await;
+                            animate_group_positions(
+                                &app_c,
+                                anim_items,
+                                edge,
+                                true,
+                                false,
+                                gid_c,
+                                next_strip_spec,
+                            )
+                            .await;
                         });
                     }
                 }
+            }
+
+            // 对账绑定组原生连续竖条：隐藏或销毁孤立竖条，创建或刷新变更竖条
+            let mut to_hide: Vec<String> = Vec::new();
+            let mut to_destroy: Vec<String> = Vec::new();
+            let mut to_upsert: Vec<GroupStripSpec> = Vec::new();
+
+            if let Ok(strip_map) = group_strip_map().lock() {
+                for (gid, st) in strip_map.iter() {
+                    if !live_group_ids.contains(gid) {
+                        to_destroy.push(gid.clone());
+                    } else if !busy_group_ids.contains(gid)
+                        && !desired_group_strips.contains_key(gid)
+                        && st.visible
+                    {
+                        to_hide.push(gid.clone());
+                    }
+                }
+                for (gid, spec) in &desired_group_strips {
+                    let unchanged = strip_map.get(gid).is_some_and(|st| {
+                        st.visible && st.last_spec.as_ref() == Some(spec)
+                    });
+                    if !unchanged {
+                        to_upsert.push(spec.clone());
+                    }
+                }
+            }
+
+            if !to_hide.is_empty()
+                || !to_destroy.is_empty()
+                || !to_upsert.is_empty()
+                || !single_collapse_sync.is_empty()
+            {
+                let _ = app.run_on_main_thread(move || unsafe {
+                    for (k, tx, ty) in single_collapse_sync {
+                        let _ = SetWindowPos(
+                            HWND(k as *mut c_void),
+                            HWND::default(),
+                            tx,
+                            ty,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    for gid in to_hide {
+                        hide_group_dock_strip_on_main_thread(&gid);
+                    }
+                    for gid in to_destroy {
+                        destroy_group_dock_strip_on_main_thread(&gid);
+                    }
+                    for spec in to_upsert {
+                        show_or_update_group_dock_strip_on_main_thread(&spec);
+                    }
+                });
             }
         }
     });
@@ -2929,7 +3896,11 @@ pub fn get_primary_work_area_logical(_scale_fallback: f64) -> Option<(f64, f64, 
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_fullscreen_rect, evaluate_maximized_rect};
+    use super::{
+        compute_group_collapse_delta, compute_group_strip_rect, compute_peek_and_arc_phys,
+        evaluate_fullscreen_rect, evaluate_maximized_rect, parse_hex_rgb, render_dock_strip_bgra,
+        DockEdge,
+    };
 
     #[test]
     fn detects_borderless_or_f11_fullscreen_on_target_monitor() {
@@ -3011,5 +3982,80 @@ mod tests {
             (0, 0, 1920, 1032),
             false
         ));
+    }
+
+    #[test]
+    fn group_collapse_delta_right_moves_narrow_and_wide_members_off_edge() {
+        let mon = (0, 0, 1920, 1080);
+        // 上今日待办 (320px 宽，右对齐) + 下月视图 (780px 宽，右对齐)，垂直绑定有 6px 间隙
+        let today = (1600, 100, 1920, 520);
+        let month = (1140, 526, 1920, 1020);
+        let g_box = (today.0.min(month.0), today.1, 1920, month.3);
+        let (dx, dy) = compute_group_collapse_delta(DockEdge::Right, mon, g_box, 6, true);
+        assert_eq!(dy, 0);
+        assert_eq!(g_box.0 + dx, mon.2);
+        assert!(today.0 + dx >= mon.2);
+        assert!(month.0 + dx >= mon.2);
+
+        let strip = compute_group_strip_rect(DockEdge::Right, mon, g_box, 6).unwrap();
+        assert_eq!(strip, (1914, 100, 6, 920));
+    }
+
+    #[test]
+    fn group_strip_rect_clamps_to_monitor_for_all_four_edges() {
+        let mon = (0, 0, 1920, 1080);
+        let box_rect = (-20, 50, 1950, 1100);
+        assert_eq!(
+            compute_group_strip_rect(DockEdge::Left, mon, box_rect, 8),
+            Some((0, 50, 8, 1030))
+        );
+        assert_eq!(
+            compute_group_strip_rect(DockEdge::Right, mon, box_rect, 8),
+            Some((1912, 50, 8, 1030))
+        );
+        assert_eq!(
+            compute_group_strip_rect(DockEdge::Top, mon, box_rect, 8),
+            Some((0, 0, 1920, 8))
+        );
+        assert_eq!(
+            compute_group_strip_rect(DockEdge::Bottom, mon, box_rect, 8),
+            Some((0, 1072, 1920, 8))
+        );
+    }
+
+    #[test]
+    fn render_dock_strip_bgra_rounds_only_inner_corners() {
+        let w = 6;
+        let h = 100;
+        let buf = render_dock_strip_bgra(w, h, DockEdge::Right, 6, 11, (244, 194, 215));
+        let alpha_at = |x: i32, y: i32| -> u8 { buf[((y * w + x) * 4 + 3) as usize] };
+
+        // 右贴边：左上 (0,0) 与左下 (0,99) 在椭圆外应为透明
+        assert_eq!(alpha_at(0, 0), 0);
+        assert_eq!(alpha_at(0, h - 1), 0);
+        // 外侧边缘 (w-1, 0) 与 (w-1, h-1) 以及中段应为不透明露边 (~117 = round(0.46 * 255))
+        assert_eq!(alpha_at(w - 1, 0), 117);
+        assert_eq!(alpha_at(w - 1, h - 1), 117);
+        assert_eq!(alpha_at(0, h / 2), 117);
+        assert_eq!(alpha_at(w - 1, h / 2), 117);
+    }
+
+    #[test]
+    fn parse_hex_rgb_handles_3_and_6_digit_and_invalid() {
+        assert_eq!(parse_hex_rgb("#7DD3FC"), (125, 211, 252));
+        assert_eq!(parse_hex_rgb("#abc"), (170, 187, 204));
+        assert_eq!(parse_hex_rgb("invalid"), (244, 194, 215));
+    }
+
+    #[test]
+    fn peek_width_zero_produces_no_strip_and_full_offscreen_collapse() {
+        assert_eq!(compute_peek_and_arc_phys(0, 1.25), (0, 0));
+        assert_eq!(compute_peek_and_arc_phys(20, 1.0), (15, 27));
+        let mon = (0, 0, 1920, 1080);
+        let group = (1140, 100, 1920, 1020);
+        assert_eq!(compute_group_strip_rect(DockEdge::Right, mon, group, 0), None);
+        let (dx, dy) = compute_group_collapse_delta(DockEdge::Right, mon, group, 0, false);
+        assert_eq!(dy, 0);
+        assert_eq!(group.0 + dx, mon.2);
     }
 }

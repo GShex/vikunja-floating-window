@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -177,6 +177,8 @@ interface FilterWindowPayload {
   hasSnappedNeighbor?: boolean;
   anchorDateIso?: string | null;
   widgetCount?: number;
+  requestId?: number;
+  boundsPrepared?: boolean;
 }
 
 interface PeriodActionEvent {
@@ -192,20 +194,23 @@ interface ShowToastEvent {
 
 const AutoSizingPopoverShell: React.FC<{
   resetKey: string;
+  requestId: number;
+  kind: FilterPopoverKind;
+  active: boolean;
+  contentRef: React.RefObject<HTMLDivElement | null>;
   children: React.ReactNode;
-}> = ({ resetKey, children }) => {
-  const contentRef = useRef<HTMLDivElement | null>(null);
+}> = ({ resetKey, requestId, kind, active, contentRef, children }) => {
   useEffect(() => {
+    if (!active || requestId <= 0) return;
     const el = contentRef.current;
     if (!el) return;
     let raf = 0;
     const report = () => {
       const h = Math.ceil(el.getBoundingClientRect().height + 2);
       if (h >= 44) {
-        invoke('resize_filter_popover', { height: h }).catch(() => {});
+        invoke('resize_filter_popover', { requestId, kind, height: h }).catch(() => {});
       }
     };
-    report();
     const ro = new ResizeObserver(() => {
       if (raf) window.cancelAnimationFrame(raf);
       raf = window.requestAnimationFrame(report);
@@ -215,11 +220,407 @@ const AutoSizingPopoverShell: React.FC<{
       if (raf) window.cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [resetKey]);
+  }, [resetKey, requestId, kind, active, contentRef]);
 
   return (
     <div className="widget-glass-popover widget-scroll-hairline h-full w-full overflow-y-auto rounded-xl">
       <div ref={contentRef}>{children}</div>
+    </div>
+  );
+};
+
+type FilterPhase = 'hidden' | 'preparing' | 'visible';
+
+interface FilterPopoverWindowProps {
+  filterContext: FilterWindowPayload | null;
+  phase: FilterPhase;
+  onPhaseChange: (next: FilterPhase) => void;
+  widgets: WidgetInstanceConfig[];
+  globalTheme: WidgetThemeConfig;
+  projects: ReturnType<typeof useSyncStore.getState>['snapshot']['projects'];
+  projectColors: Record<string, string>;
+  weatherConfig: WeatherConfig;
+  generalConfig: GeneralConfig;
+  weekStartDay: WeekStartDay;
+  onUpdateProjectColors: (next: Record<string, string>) => void;
+  onUpdateGeneralConfig: (next: GeneralConfig) => void;
+  onUpdateWeatherConfig: (next: WeatherConfig) => void;
+  onPreviewWidget: (next: WidgetInstanceConfig) => void;
+  onUpdateWidget: (next: WidgetInstanceConfig) => void;
+}
+
+const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
+  filterContext,
+  phase,
+  onPhaseChange,
+  widgets,
+  globalTheme,
+  projects,
+  projectColors,
+  weatherConfig,
+  generalConfig,
+  weekStartDay,
+  onUpdateProjectColors,
+  onUpdateGeneralConfig,
+  onUpdateWeatherConfig,
+  onPreviewWidget,
+  onUpdateWidget,
+}) => {
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const filterTargetWidget =
+    widgets.find((w) => w.id === filterContext?.sourceWidgetId) || widgets[0] || null;
+  const kind: FilterPopoverKind = filterContext?.kind || 'filter';
+  const requestId = filterContext?.requestId ?? 0;
+  const boundsPrepared = Boolean(filterContext?.boundsPrepared);
+
+  useLayoutEffect(() => {
+    if (phase === 'hidden' || !filterTargetWidget || requestId <= 0) {
+      return;
+    }
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let raf3 = 0;
+
+    const nextFrame = () =>
+      new Promise<void>((resolve) => {
+        raf1 = window.requestAnimationFrame(() => resolve());
+      });
+
+    const measureHeight = (): number | null => {
+      if (kind === 'filter') return null;
+      const el = contentRef.current;
+      if (!el) return null;
+      const h = Math.ceil(el.getBoundingClientRect().height + 2);
+      return h >= 44 ? h : null;
+    };
+
+    if (boundsPrepared) {
+      const measured = measureHeight();
+      invoke<boolean>('commit_filter_popover_ready', {
+        requestId,
+        height: measured,
+      })
+        .then((resized) => {
+          if (cancelled) return;
+          if (resized) {
+            raf2 = window.requestAnimationFrame(() => {
+              if (!cancelled) onPhaseChange('visible');
+            });
+          } else {
+            onPhaseChange('visible');
+          }
+        })
+        .catch(() => {
+          if (!cancelled) onPhaseChange('visible');
+        });
+    } else {
+      (async () => {
+        await nextFrame();
+        if (cancelled) return;
+        await invoke('prepare_filter_popover_bounds', { requestId }).catch(() => {});
+        if (cancelled) return;
+        await new Promise<void>((resolve) => {
+          raf2 = window.requestAnimationFrame(() => resolve());
+        });
+        if (cancelled) return;
+        const measured = measureHeight();
+        const resized = await invoke<boolean>('commit_filter_popover_ready', {
+          requestId,
+          height: measured,
+        }).catch(() => false);
+        if (cancelled) return;
+        if (resized) {
+          await new Promise<void>((resolve) => {
+            raf3 = window.requestAnimationFrame(() => resolve());
+          });
+        }
+        if (!cancelled) {
+          onPhaseChange('visible');
+        }
+      })();
+    }
+
+    return () => {
+      cancelled = true;
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      if (raf3) window.cancelAnimationFrame(raf3);
+    };
+  }, [requestId, kind, boundsPrepared, Boolean(filterTargetWidget), phase === 'hidden']);
+
+  if (phase === 'hidden' || !filterContext || !filterTargetWidget) {
+    return <div className="h-full w-full p-0" />;
+  }
+
+  const filterTheme = resolveEffectiveTheme(globalTheme, filterTargetWidget);
+  const closePopover = () => {
+    invoke('close_filter_popover').catch(console.error);
+  };
+  const defaultTaskColor = filterTheme.defaultTaskColor || filterTheme.accentColor;
+  const resetKey = `${requestId}:${kind}:${filterTargetWidget.id}:${filterContext.anchorDateIso || ''}:${
+    filterContext.isCompactHeader ? '1' : '0'
+  }:${filterContext.hasSnappedNeighbor ? '1' : '0'}`;
+
+  let content: React.ReactNode;
+  if (kind === 'filter') {
+    content = (
+      <ProjectFilterPopover
+        standaloneWindow
+        projects={projects}
+        projectColors={projectColors}
+        defaultTaskColor={defaultTaskColor}
+        widget={filterTargetWidget}
+        weatherGlobalEnabled={weatherConfig.enabled}
+        quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
+        taskFontSize={filterTheme.taskFontSize || 11}
+        onUpdateProjectColors={onUpdateProjectColors}
+        onToggleQuickAddOpenDetails={(enabled) =>
+          onUpdateGeneralConfig({ ...generalConfig, quickAddOpenDetails: enabled })
+        }
+        onEnsureWeatherFetch={() => {
+          if (!weatherConfig.enabled) {
+            onUpdateWeatherConfig({ ...weatherConfig, enabled: true });
+          } else {
+            refreshWeather(weatherConfig, false).catch(() => {});
+          }
+        }}
+        onPreviewWidget={onPreviewWidget}
+        onUpdateWidget={onUpdateWidget}
+        onClose={closePopover}
+      />
+    );
+  } else if (kind === 'weather') {
+    content = (
+      <AutoSizingPopoverShell
+        resetKey={resetKey}
+        requestId={requestId}
+        kind={kind}
+        active={phase === 'visible'}
+        contentRef={contentRef}
+      >
+        <WeatherPopover
+          standaloneWindow
+          config={weatherConfig}
+          onUpdateConfig={onUpdateWeatherConfig}
+          onHideWidgetWeather={() => {
+            onUpdateWidget({ ...filterTargetWidget, showWeather: false });
+          }}
+          onClose={closePopover}
+        />
+      </AutoSizingPopoverShell>
+    );
+  } else if (kind === 'menu') {
+    content = (
+      <AutoSizingPopoverShell
+        resetKey={resetKey}
+        requestId={requestId}
+        kind={kind}
+        active={phase === 'visible'}
+        contentRef={contentRef}
+      >
+        <HeaderMenuPopover
+          widget={filterTargetWidget}
+          isCompactHeader={Boolean(filterContext.isCompactHeader)}
+          hasSnappedNeighbor={Boolean(filterContext.hasSnappedNeighbor)}
+          globalEdgeHideEnabled={generalConfig.edgeHideEnabled}
+          onUpdateWidget={onUpdateWidget}
+          onTogglePinned={(nextPinned) => {
+            onUpdateWidget({ ...filterTargetWidget, pinnedToDesktop: nextPinned });
+            emit<ShowToastEvent>('widget:show-toast', {
+              widgetId: filterTargetWidget.id,
+              message: nextPinned ? '已锁定到桌面' : '已解锁窗口',
+            }).catch(() => {});
+          }}
+          onToggleWidgetEdgeHide={(enabled) => {
+            onUpdateWidget({ ...filterTargetWidget, edgeHideEnabled: enabled });
+            if (enabled && !generalConfig.edgeHideEnabled) {
+              onUpdateGeneralConfig({ ...generalConfig, edgeHideEnabled: true });
+            }
+            emit<ShowToastEvent>('widget:show-toast', {
+              widgetId: filterTargetWidget.id,
+              message: filterTargetWidget.snapGroupId
+                ? enabled
+                  ? '已同步开启绑定组贴边自动隐藏'
+                  : '已同步关闭绑定组贴边自动隐藏'
+                : enabled
+                  ? '已开启贴边自动隐藏'
+                  : '已关闭贴边自动隐藏',
+            }).catch(() => {});
+          }}
+          onToggleSnapBind={() => {
+            if (filterTargetWidget.snapGroupId) {
+              invoke('unbind_widget_group', { widgetId: filterTargetWidget.id })
+                .then(() =>
+                  emit<ShowToastEvent>('widget:show-toast', {
+                    widgetId: filterTargetWidget.id,
+                    message: '已解除视图绑定',
+                  }),
+                )
+                .catch((err) =>
+                  emit<ShowToastEvent>('widget:show-toast', {
+                    widgetId: filterTargetWidget.id,
+                    message: String(err),
+                  }),
+                );
+            } else {
+              invoke<string[]>('bind_snapped_widgets', { widgetId: filterTargetWidget.id })
+                .then(() =>
+                  emit<ShowToastEvent>('widget:show-toast', {
+                    widgetId: filterTargetWidget.id,
+                    message: '已绑定吸附视图，贴边隐藏将同步',
+                  }),
+                )
+                .catch((err) =>
+                  emit<ShowToastEvent>('widget:show-toast', {
+                    widgetId: filterTargetWidget.id,
+                    message: String(err),
+                  }),
+                );
+            }
+          }}
+          onCreateWidget={(mode) => {
+            invoke('create_widget_window', { viewMode: mode }).catch(console.error);
+          }}
+          onOpenSettings={(tab) => {
+            invoke('open_settings', {
+              tab,
+              targetWidgetId: filterTargetWidget.id,
+            }).catch(console.error);
+          }}
+          onClose={closePopover}
+        />
+      </AutoSizingPopoverShell>
+    );
+  } else if (kind === 'period') {
+    const targetAnchor = filterContext.anchorDateIso
+      ? new Date(filterContext.anchorDateIso)
+      : new Date();
+    content = (
+      <AutoSizingPopoverShell
+        resetKey={resetKey}
+        requestId={requestId}
+        kind={kind}
+        active={phase === 'visible'}
+        contentRef={contentRef}
+      >
+        <PeriodPickerPopover
+          standaloneWindow
+          viewMode={filterTargetWidget.viewMode}
+          anchorDate={targetAnchor}
+          weekStartDay={weekStartDay}
+          onSelectDate={(nextDate) => {
+            emit<PeriodActionEvent>('widget:period-action', {
+              widgetId: filterTargetWidget.id,
+              action: 'select',
+              dateIso: nextDate.toISOString(),
+            }).catch(() => {});
+          }}
+          onGoToday={() => {
+            emit<PeriodActionEvent>('widget:period-action', {
+              widgetId: filterTargetWidget.id,
+              action: 'today',
+            }).catch(() => {});
+          }}
+          onClose={closePopover}
+        />
+      </AutoSizingPopoverShell>
+    );
+  } else if (kind === 'close_prompt') {
+    content = (
+      <AutoSizingPopoverShell
+        resetKey={resetKey}
+        requestId={requestId}
+        kind={kind}
+        active={phase === 'visible'}
+        contentRef={contentRef}
+      >
+        <div className="w-full p-1.5 text-xs text-slate-100 select-none">
+          <button
+            type="button"
+            onClick={() => {
+              closePopover();
+              invoke('hide_widget_window', { widgetId: filterTargetWidget.id }).catch(
+                console.error,
+              );
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 hover:bg-white/10"
+          >
+            <EyeOff className="h-3.5 w-3.5 text-slate-300" /> 仅隐藏到托盘
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              closePopover();
+              invoke('close_widget_window', { widgetId: filterTargetWidget.id }).catch(
+                console.error,
+              );
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-rose-300 hover:bg-rose-500/20"
+          >
+            <X className="h-3.5 w-3.5" /> 彻底关闭此浮窗
+          </button>
+        </div>
+      </AutoSizingPopoverShell>
+    );
+  } else {
+    const activeProjects = projects.filter((p) => !p.is_archived);
+    const defaultProjId = pickDefaultProjectId(
+      projects,
+      filterTargetWidget.defaultCreateProjectId ?? null,
+    );
+    content = (
+      <AutoSizingPopoverShell
+        resetKey={resetKey}
+        requestId={requestId}
+        kind={kind}
+        active={phase === 'visible'}
+        contentRef={contentRef}
+      >
+        <div className="w-full p-1.5 text-xs text-slate-100 select-none">
+          {activeProjects.length === 0 ? (
+            <div className="px-2 py-2 text-center text-[11px] text-slate-400">暂无可用项目</div>
+          ) : (
+            activeProjects.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  onUpdateWidget({
+                    ...filterTargetWidget,
+                    defaultCreateProjectId: p.id,
+                  });
+                  closePopover();
+                }}
+                className={`flex w-full items-center gap-2 rounded border px-2 py-1 text-left hover:bg-white/10 ${
+                  p.id === defaultProjId ? 'accent-soft-active' : 'border-transparent'
+                }`}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor:
+                      resolveProjectColor(p, projectColors, defaultTaskColor) ||
+                      defaultTaskColor ||
+                      'var(--widget-accent)',
+                  }}
+                />
+                <span className="truncate">{p.title}</span>
+              </button>
+            ))
+          )}
+        </div>
+      </AutoSizingPopoverShell>
+    );
+  }
+
+  return (
+    <div
+      className={`h-full w-full p-0 ${
+        phase === 'visible' ? 'opacity-100' : 'pointer-events-none opacity-0'
+      }`}
+    >
+      {content}
     </div>
   );
 };
@@ -278,6 +679,9 @@ export const App: React.FC = () => {
   );
   const [settingsTargetWidgetId, setSettingsTargetWidgetId] = useState<string | null>(null);
   const [filterContext, setFilterContext] = useState<FilterWindowPayload | null>(null);
+  const [filterPhase, setFilterPhase] = useState<FilterPhase>('preparing');
+  const filterContextRef = useRef<FilterWindowPayload | null>(null);
+  filterContextRef.current = filterContext;
   const [activeReminders, setActiveReminders] = useState<ReminderAlertPayload[]>([]);
   const [dockState, setDockState] = useState<DockStatePayload>({
     widgetId: windowLabel,
@@ -408,7 +812,10 @@ export const App: React.FC = () => {
     if (isFilterWindow) {
       invoke<FilterWindowPayload | null>('get_filter_context')
         .then((ctx) => {
-          if (ctx) setFilterContext(ctx);
+          if (ctx) {
+            setFilterPhase('preparing');
+            setFilterContext(ctx);
+          }
         })
         .catch(console.error);
     }
@@ -467,8 +874,26 @@ export const App: React.FC = () => {
     });
     const unlistenFilter = listen<FilterWindowPayload>('filter:open-target', (event) => {
       if (!isFilterWindow) return;
+      setFilterPhase('preparing');
       setFilterContext(event.payload);
     });
+    const unlistenFilterClear = isFilterWindow
+      ? listen<number>('filter:clear-for-hide', (event) => {
+          setFilterPhase('hidden');
+          setFilterContext(null);
+          const hideSeq = event.payload;
+          window.requestAnimationFrame(() => {
+            invoke('finalize_filter_popover_hide', { hideSeq }).catch(() => {});
+          });
+        })
+      : null;
+    const unlistenFilterForceShow = isFilterWindow
+      ? listen<number>('filter:force-show', (event) => {
+          if (filterContextRef.current?.requestId === event.payload) {
+            setFilterPhase('visible');
+          }
+        })
+      : null;
     const unlistenReminder = isReminderWindow
       ? listen<ReminderAlertPayload[]>('reminder:alerts-updated', (event) => {
           if (Array.isArray(event.payload)) {
@@ -501,6 +926,8 @@ export const App: React.FC = () => {
       unlistenToastEvent?.then((fn) => fn());
       unlistenEditor.then((fn) => fn());
       unlistenFilter.then((fn) => fn());
+      unlistenFilterClear?.then((fn) => fn());
+      unlistenFilterForceShow?.then((fn) => fn());
       unlistenReminder?.then((fn) => fn());
       unlistenTab.then((fn) => fn());
     };
@@ -962,264 +1389,24 @@ export const App: React.FC = () => {
   }, [isFilterWindow]);
 
   if (isFilterWindow) {
-    const filterTargetWidget =
-      layout.widgets.find((w) => w.id === filterContext?.sourceWidgetId) ||
-      layout.widgets[0] ||
-      null;
-    const filterTheme = resolveEffectiveTheme(layout.globalTheme, filterTargetWidget);
-    const kind: FilterPopoverKind = filterContext?.kind || 'filter';
-    const closePopover = () => {
-      invoke('close_filter_popover').catch(console.error);
-    };
-    const defaultTaskColor = filterTheme.defaultTaskColor || filterTheme.accentColor;
-
-    if (!filterTargetWidget) {
-      return <div className="h-full w-full p-0" />;
-    }
-
-    if (kind === 'filter') {
-      return (
-        <div className="h-full w-full p-0">
-          <ProjectFilterPopover
-            standaloneWindow
-            projects={snapshot.projects}
-            projectColors={projectColors}
-            defaultTaskColor={defaultTaskColor}
-            widget={filterTargetWidget}
-            weatherGlobalEnabled={weatherConfig.enabled}
-            quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
-            taskFontSize={filterTheme.taskFontSize || 11}
-            onUpdateProjectColors={handleUpdateProjectColors}
-            onToggleQuickAddOpenDetails={(enabled) =>
-              handleUpdateGeneralConfig({ ...generalConfig, quickAddOpenDetails: enabled })
-            }
-            onEnsureWeatherFetch={() => {
-              if (!weatherConfig.enabled) {
-                handleUpdateWeatherConfig({ ...weatherConfig, enabled: true });
-              } else {
-                refreshWeather(weatherConfig, false).catch(() => {});
-              }
-            }}
-            onPreviewWidget={handlePreviewWidget}
-            onUpdateWidget={handleUpdateWidget}
-            onClose={closePopover}
-          />
-        </div>
-      );
-    }
-
-    const resetKey = `${kind}:${filterTargetWidget.id}:${filterContext?.anchorDateIso || ''}:${
-      filterContext?.isCompactHeader ? '1' : '0'
-    }:${filterContext?.hasSnappedNeighbor ? '1' : '0'}`;
-
-    if (kind === 'weather') {
-      return (
-        <div className="h-full w-full p-0">
-          <AutoSizingPopoverShell resetKey={resetKey}>
-            <WeatherPopover
-              standaloneWindow
-              config={weatherConfig}
-              onUpdateConfig={handleUpdateWeatherConfig}
-              onHideWidgetWeather={() => {
-                handleUpdateWidget({ ...filterTargetWidget, showWeather: false });
-              }}
-              onClose={closePopover}
-            />
-          </AutoSizingPopoverShell>
-        </div>
-      );
-    }
-
-    if (kind === 'menu') {
-      return (
-        <div className="h-full w-full p-0">
-          <AutoSizingPopoverShell resetKey={resetKey}>
-            <HeaderMenuPopover
-              widget={filterTargetWidget}
-              isCompactHeader={Boolean(filterContext?.isCompactHeader)}
-              hasSnappedNeighbor={Boolean(filterContext?.hasSnappedNeighbor)}
-              globalEdgeHideEnabled={generalConfig.edgeHideEnabled}
-              onUpdateWidget={handleUpdateWidget}
-              onTogglePinned={(nextPinned) => {
-                handleUpdateWidget({ ...filterTargetWidget, pinnedToDesktop: nextPinned });
-                emit<ShowToastEvent>('widget:show-toast', {
-                  widgetId: filterTargetWidget.id,
-                  message: nextPinned ? '已锁定到桌面' : '已解锁窗口',
-                }).catch(() => {});
-              }}
-              onToggleWidgetEdgeHide={(enabled) => {
-                handleUpdateWidget({ ...filterTargetWidget, edgeHideEnabled: enabled });
-                if (enabled && !generalConfig.edgeHideEnabled) {
-                  handleUpdateGeneralConfig({ ...generalConfig, edgeHideEnabled: true });
-                }
-                emit<ShowToastEvent>('widget:show-toast', {
-                  widgetId: filterTargetWidget.id,
-                  message: filterTargetWidget.snapGroupId
-                    ? enabled
-                      ? '已同步开启绑定组贴边自动隐藏'
-                      : '已同步关闭绑定组贴边自动隐藏'
-                    : enabled
-                      ? '已开启贴边自动隐藏'
-                      : '已关闭贴边自动隐藏',
-                }).catch(() => {});
-              }}
-              onToggleSnapBind={() => {
-                if (filterTargetWidget.snapGroupId) {
-                  invoke('unbind_widget_group', { widgetId: filterTargetWidget.id })
-                    .then(() =>
-                      emit<ShowToastEvent>('widget:show-toast', {
-                        widgetId: filterTargetWidget.id,
-                        message: '已解除视图绑定',
-                      }),
-                    )
-                    .catch((err) =>
-                      emit<ShowToastEvent>('widget:show-toast', {
-                        widgetId: filterTargetWidget.id,
-                        message: String(err),
-                      }),
-                    );
-                } else {
-                  invoke<string[]>('bind_snapped_widgets', { widgetId: filterTargetWidget.id })
-                    .then(() =>
-                      emit<ShowToastEvent>('widget:show-toast', {
-                        widgetId: filterTargetWidget.id,
-                        message: '已绑定吸附视图，贴边隐藏将同步',
-                      }),
-                    )
-                    .catch((err) =>
-                      emit<ShowToastEvent>('widget:show-toast', {
-                        widgetId: filterTargetWidget.id,
-                        message: String(err),
-                      }),
-                    );
-                }
-              }}
-              onCreateWidget={(mode) => {
-                invoke('create_widget_window', { viewMode: mode }).catch(console.error);
-              }}
-              onOpenSettings={(tab) => {
-                invoke('open_settings', {
-                  tab,
-                  targetWidgetId: filterTargetWidget.id,
-                }).catch(console.error);
-              }}
-              onClose={closePopover}
-            />
-          </AutoSizingPopoverShell>
-        </div>
-      );
-    }
-
-    if (kind === 'period') {
-      const targetAnchor = filterContext?.anchorDateIso
-        ? new Date(filterContext.anchorDateIso)
-        : new Date();
-      return (
-        <div className="h-full w-full p-0">
-          <AutoSizingPopoverShell resetKey={resetKey}>
-            <PeriodPickerPopover
-              standaloneWindow
-              viewMode={filterTargetWidget.viewMode}
-              anchorDate={targetAnchor}
-              weekStartDay={weekStartDay}
-              onSelectDate={(nextDate) => {
-                emit<PeriodActionEvent>('widget:period-action', {
-                  widgetId: filterTargetWidget.id,
-                  action: 'select',
-                  dateIso: nextDate.toISOString(),
-                }).catch(() => {});
-              }}
-              onGoToday={() => {
-                emit<PeriodActionEvent>('widget:period-action', {
-                  widgetId: filterTargetWidget.id,
-                  action: 'today',
-                }).catch(() => {});
-              }}
-              onClose={closePopover}
-            />
-          </AutoSizingPopoverShell>
-        </div>
-      );
-    }
-
-    if (kind === 'close_prompt') {
-      return (
-        <div className="h-full w-full p-0">
-          <AutoSizingPopoverShell resetKey={resetKey}>
-            <div className="w-full p-1.5 text-xs text-slate-100 select-none">
-              <button
-                type="button"
-                onClick={() => {
-                  closePopover();
-                  invoke('hide_widget_window', { widgetId: filterTargetWidget.id }).catch(
-                    console.error,
-                  );
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 hover:bg-white/10"
-              >
-                <EyeOff className="h-3.5 w-3.5 text-slate-300" /> 仅隐藏到托盘
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  closePopover();
-                  invoke('close_widget_window', { widgetId: filterTargetWidget.id }).catch(
-                    console.error,
-                  );
-                }}
-                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-rose-300 hover:bg-rose-500/20"
-              >
-                <X className="h-3.5 w-3.5" /> 彻底关闭此浮窗
-              </button>
-            </div>
-          </AutoSizingPopoverShell>
-        </div>
-      );
-    }
-
-    const activeProjects = snapshot.projects.filter((p) => !p.is_archived);
-    const defaultProjId = pickDefaultProjectId(
-      snapshot.projects,
-      filterTargetWidget.defaultCreateProjectId ?? null,
-    );
     return (
-      <div className="h-full w-full p-0">
-        <AutoSizingPopoverShell resetKey={resetKey}>
-          <div className="w-full p-1.5 text-xs text-slate-100 select-none">
-            {activeProjects.length === 0 ? (
-              <div className="px-2 py-2 text-center text-[11px] text-slate-400">暂无可用项目</div>
-            ) : (
-              activeProjects.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    handleUpdateWidget({
-                      ...filterTargetWidget,
-                      defaultCreateProjectId: p.id,
-                    });
-                    closePopover();
-                  }}
-                  className={`flex w-full items-center gap-2 rounded border px-2 py-1 text-left hover:bg-white/10 ${
-                    p.id === defaultProjId ? 'accent-soft-active' : 'border-transparent'
-                  }`}
-                >
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{
-                      backgroundColor:
-                        resolveProjectColor(p, projectColors, defaultTaskColor) ||
-                        defaultTaskColor ||
-                        'var(--widget-accent)',
-                    }}
-                  />
-                  <span className="truncate">{p.title}</span>
-                </button>
-              ))
-            )}
-          </div>
-        </AutoSizingPopoverShell>
-      </div>
+      <FilterPopoverWindow
+        filterContext={filterContext}
+        phase={filterPhase}
+        onPhaseChange={setFilterPhase}
+        widgets={layout.widgets}
+        globalTheme={layout.globalTheme}
+        projects={snapshot.projects}
+        projectColors={projectColors}
+        weatherConfig={weatherConfig}
+        generalConfig={generalConfig}
+        weekStartDay={weekStartDay}
+        onUpdateProjectColors={handleUpdateProjectColors}
+        onUpdateGeneralConfig={handleUpdateGeneralConfig}
+        onUpdateWeatherConfig={handleUpdateWeatherConfig}
+        onPreviewWidget={handlePreviewWidget}
+        onUpdateWidget={handleUpdateWidget}
+      />
     );
   }
 
@@ -1409,10 +1596,11 @@ export const App: React.FC = () => {
 
   const isCollapsedDock = Boolean(dockState.collapsed && dockState.edge);
   const noDockAnim = isCollapsedDock || suppressDockTransition;
-  const peekPx = Math.max(4, generalConfig.edgePeekWidth || 6);
-  const arcLongPx = Math.max(10, Math.round(peekPx * 1.8));
-  const collapsedBarStyle: React.CSSProperties | null = isCollapsedDock
-    ? dockState.edge === 'left'
+  const peekPx = Math.max(0, Math.min(15, generalConfig.edgePeekWidth ?? 6));
+  const arcLongPx = Math.max(4, Math.round(peekPx * 1.8));
+  const collapsedBarStyle: React.CSSProperties | null =
+    isCollapsedDock && peekPx > 0
+      ? dockState.edge === 'left'
       ? {
           right: 0,
           top: 0,
@@ -1477,7 +1665,7 @@ export const App: React.FC = () => {
         <WidgetBackdrop tintRgba={bgTintRgba} />
       </div>
 
-      {isCollapsedDock && collapsedBarStyle && (
+      {isCollapsedDock && !dockState.hideBar && collapsedBarStyle && (
         <div
           style={{
             backgroundColor: 'var(--widget-accent-dock)',

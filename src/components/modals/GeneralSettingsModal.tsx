@@ -75,7 +75,7 @@ const PRIORITY_OPTIONS = [
 const QUICK_DUE_TIMES = [
   { label: '09:00', value: '09:00' },
   { label: '12:00', value: '12:00' },
-  { label: '14:00', value: '14:00' },
+  { label: '15:00', value: '15:00' },
   { label: '18:00', value: '18:00' },
   { label: '21:00', value: '21:00' },
 ];
@@ -290,10 +290,10 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
                 </div>
                 <input
                   type="range"
-                  min={4}
-                  max={14}
+                  min={0}
+                  max={15}
                   step={1}
-                  value={generalConfig.edgePeekWidth}
+                  value={Math.min(15, Math.max(0, generalConfig.edgePeekWidth ?? 6))}
                   onChange={(e) =>
                     onUpdateGeneralConfig({
                       ...generalConfig,
@@ -330,6 +330,7 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {[
                     { label: '0.3秒', ms: 300 },
+                    { label: '0.5秒', ms: 500 },
                     { label: '1秒', ms: 1000 },
                     { label: '3秒', ms: 3000 },
                     { label: '5秒', ms: 5000 },

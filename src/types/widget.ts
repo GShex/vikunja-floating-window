@@ -122,6 +122,7 @@ export interface DockStatePayload {
   widgetId: string;
   edge: DockEdge | null;
   collapsed: boolean;
+  hideBar?: boolean;
 }
 
 export interface GeneralConfig {
@@ -145,7 +146,7 @@ export interface GeneralConfig {
 export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   edgeHideEnabled: true,
   edgePeekWidth: 6,
-  edgeHideDelayMs: 320,
+  edgeHideDelayMs: 300,
   edgeHideOnOutsideClick: true,
   edgeHideSuppressInFullscreen: true,
   edgeHideSuppressMode: 'fullscreen',

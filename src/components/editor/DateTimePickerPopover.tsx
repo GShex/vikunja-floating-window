@@ -186,29 +186,30 @@ const MiniCalendarBody: React.FC<MiniCalendarBodyProps> = ({
       {/* 快捷选择 */}
       <div className={`${compact ? 'mt-1.5 pt-1.5' : 'mt-2 pt-1.5'} flex items-center justify-between gap-1 border-t border-white/10 text-[10px]`}>
         <div className="flex gap-1">
-          <button
-            type="button"
-            onClick={() => onSelectDate(dayjs().format('YYYY-MM-DD'))}
-            className="rounded bg-white/10 px-1.5 py-0.5 hover:bg-white/20"
-          >
-            今天
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectDate(dayjs().add(1, 'day').format('YYYY-MM-DD'))}
-            className="rounded bg-white/10 px-1.5 py-0.5 hover:bg-white/20"
-          >
-            明天
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              onSelectDate(dayjs().add(1, 'week').startOf('isoWeek').format('YYYY-MM-DD'))
-            }
-            className="rounded bg-white/10 px-1.5 py-0.5 hover:bg-white/20"
-          >
-            下周一
-          </button>
+          {[
+            { label: '今天', dateKey: dayjs().format('YYYY-MM-DD') },
+            { label: '明天', dateKey: dayjs().add(1, 'day').format('YYYY-MM-DD') },
+            {
+              label: '下周一',
+              dateKey: dayjs().add(1, 'week').startOf('isoWeek').format('YYYY-MM-DD'),
+            },
+          ].map((opt) => {
+            const active = selectedDate === opt.dateKey;
+            return (
+              <button
+                key={opt.label}
+                type="button"
+                onClick={() => onSelectDate(opt.dateKey)}
+                className={`rounded px-1.5 py-0.5 transition ${
+                  active
+                    ? 'accent-solid-btn font-semibold'
+                    : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
         </div>
         {onClear && (
           <button

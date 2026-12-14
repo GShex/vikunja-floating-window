@@ -616,29 +616,30 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
                 <Calendar className="h-3.5 w-3.5 accent-text" /> 到期时间
               </span>
               <div className="flex gap-1 text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setDueDate(dayjs().format('YYYY-MM-DD'))}
-                  className="rounded bg-white/10 px-1.5 py-0.5 hover:bg-white/20"
-                >
-                  今天
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDueDate(dayjs().add(1, 'day').format('YYYY-MM-DD'))}
-                  className="rounded bg-white/10 px-1.5 py-0.5 hover:bg-white/20"
-                >
-                  明天
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDueDate(dayjs().add(1, 'week').startOf('isoWeek').format('YYYY-MM-DD'))
-                  }
-                  className="rounded bg-white/10 px-1.5 py-0.5 hover:bg-white/20"
-                >
-                  下周一
-                </button>
+                {[
+                  { label: '今天', dateKey: dayjs().format('YYYY-MM-DD') },
+                  { label: '明天', dateKey: dayjs().add(1, 'day').format('YYYY-MM-DD') },
+                  {
+                    label: '下周一',
+                    dateKey: dayjs().add(1, 'week').startOf('isoWeek').format('YYYY-MM-DD'),
+                  },
+                ].map((opt) => {
+                  const active = dueDate === opt.dateKey;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => setDueDate(opt.dateKey)}
+                      className={`rounded px-1.5 py-0.5 transition ${
+                        active
+                          ? 'accent-solid-btn font-semibold'
+                          : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
                   onClick={() => {

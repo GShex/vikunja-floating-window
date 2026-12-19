@@ -441,6 +441,8 @@ pub struct GeneralConfig {
     pub quick_add_open_details: bool,
     #[serde(default = "default_week_start_day")]
     pub week_start_day: String,
+    #[serde(default = "default_week_start_day")]
+    pub month_week_start_day: String,
     #[serde(default = "default_visible")]
     pub auto_check_updates: bool,
 }
@@ -462,6 +464,7 @@ impl Default for GeneralConfig {
             create_trigger_mode: default_create_trigger_mode(),
             quick_add_open_details: false,
             week_start_day: default_week_start_day(),
+            month_week_start_day: default_week_start_day(),
             auto_check_updates: true,
         }
     }
@@ -1635,6 +1638,11 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
         } else {
             "monday".to_string()
         },
+        month_week_start_day: if general_config.month_week_start_day == "sunday" {
+            "sunday".to_string()
+        } else {
+            "monday".to_string()
+        },
         auto_check_updates: general_config.auto_check_updates,
     };
     set_native_interaction_config(sanitized.to_native_interaction());
@@ -2740,7 +2748,23 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_filter_rect_in_bounds;
+    use super::{compute_filter_rect_in_bounds, GeneralConfig};
+
+    #[test]
+    fn general_config_month_week_start_day_defaults_and_roundtrips() {
+        let legacy: GeneralConfig = serde_json::from_str(r#"{"weekStartDay":"sunday"}"#).unwrap();
+        assert_eq!(legacy.week_start_day, "sunday");
+        assert_eq!(legacy.month_week_start_day, "monday");
+
+        let explicit: GeneralConfig =
+            serde_json::from_str(r#"{"weekStartDay":"monday","monthWeekStartDay":"sunday"}"#)
+                .unwrap();
+        assert_eq!(explicit.week_start_day, "monday");
+        assert_eq!(explicit.month_week_start_day, "sunday");
+
+        let json = serde_json::to_string(&explicit).unwrap();
+        assert!(json.contains(r#""monthWeekStartDay":"sunday""#));
+    }
 
     #[test]
     fn filter_popover_rect_preserves_full_height_and_shifts_within_work_area() {

@@ -532,6 +532,45 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
           </div>
         </div>
 
+        {/* 月视图每周起始日 */}
+        <div className="flex items-center justify-between gap-2 rounded-md border border-white/10 bg-white/5 px-2.5 py-2">
+          <span className="text-[11px] text-slate-200">月视图每周起始日</span>
+          <div className="grid grid-cols-2 gap-1 rounded-md bg-white/5 p-0.5">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateGeneralConfig({
+                  ...generalConfig,
+                  monthWeekStartDay: 'monday',
+                })
+              }
+              className={`rounded border px-3 py-1 text-[11px] transition ${
+                generalConfig.monthWeekStartDay !== 'sunday'
+                  ? 'accent-soft-active font-medium'
+                  : 'border-transparent text-slate-400 hover:text-white'
+              }`}
+            >
+              周一
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateGeneralConfig({
+                  ...generalConfig,
+                  monthWeekStartDay: 'sunday',
+                })
+              }
+              className={`rounded border px-3 py-1 text-[11px] transition ${
+                generalConfig.monthWeekStartDay === 'sunday'
+                  ? 'accent-soft-active font-medium'
+                  : 'border-transparent text-slate-400 hover:text-white'
+              }`}
+            >
+              周日
+            </button>
+          </div>
+        </div>
+
         {/* 农历、节气与节假日 */}
         <div className="space-y-2.5 rounded-md border border-white/10 bg-white/5 p-2.5">
           <div className="flex items-center justify-between">

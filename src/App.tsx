@@ -1012,6 +1012,8 @@ export const App: React.FC = () => {
 
   const weekStartDay: WeekStartDay =
     generalConfig.weekStartDay === 'sunday' ? 'sunday' : 'monday';
+  const monthWeekStartDay: WeekStartDay =
+    generalConfig.monthWeekStartDay === 'sunday' ? 'sunday' : 'monday';
 
   const periodTitle = useMemo(() => {
     const d = dayjs(anchorDate);
@@ -1772,6 +1774,7 @@ export const App: React.FC = () => {
         {viewMode === 'month' && (
           <MonthView
             anchorMonth={anchorDate}
+            weekStartDay={monthWeekStartDay}
             selectedDateKey={selectedDateKey}
             tasks={filteredTasks}
             projects={snapshot.projects}

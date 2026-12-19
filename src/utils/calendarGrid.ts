@@ -1,13 +1,10 @@
 import dayjs from 'dayjs';
-import isoWeek from 'dayjs/plugin/isoWeek';
 import {
   VikunjaProject,
   VikunjaTask,
   normalizeHexColor,
   parseVikunjaDate,
 } from '../types/vikunja';
-
-dayjs.extend(isoWeek);
 
 export interface CalendarDayCell {
   date: Date;
@@ -217,14 +214,17 @@ export function getTaskSpanRange(task: VikunjaTask): {
   };
 }
 
-export function buildMonthGrid(anchorMonth: Date): CalendarDayCell[][] {
-  const firstOfMonth = dayjs(anchorMonth).startOf('month');
-  const lastOfMonth = dayjs(anchorMonth).endOf('month');
-  const gridStart = firstOfMonth.startOf('isoWeek'); // 周一
-  const gridEnd = lastOfMonth.endOf('isoWeek'); // 周日
+export function buildMonthGrid(
+  anchorMonth: Date,
+  weekStartDay: 'monday' | 'sunday' = 'monday',
+): CalendarDayCell[][] {
+  const firstOfMonth = dayjs(anchorMonth).startOf('month').startOf('day');
+  const lastOfMonth = dayjs(anchorMonth).endOf('month').startOf('day');
+  const gridStart = getWeekStartDayjs(firstOfMonth, weekStartDay);
+  const gridEnd = getWeekStartDayjs(lastOfMonth, weekStartDay).add(6, 'day');
   const todayKey = dayjs().format('YYYY-MM-DD');
 
-  const totalDays = gridEnd.diff(gridStart, 'day') + 1;
+  const totalDays = Math.round(gridEnd.diff(gridStart, 'day', true)) + 1;
   const weekCount = Math.ceil(totalDays / 7);
   const weeks: CalendarDayCell[][] = [];
 
@@ -252,8 +252,9 @@ export function layoutMonthTasks(
   projects: VikunjaProject[],
   fallbackAccent: string,
   projectColors?: Record<string, string>,
+  weekStartDay: 'monday' | 'sunday' = 'monday',
 ): MonthLayoutResult {
-  const weeks = buildMonthGrid(anchorMonth);
+  const weeks = buildMonthGrid(anchorMonth, weekStartDay);
   const spanningByWeek = new Map<number, SpanningBarSegment[]>();
   const spanningTrackCountByDay = new Map<string, number>();
   const singleTasksByDay = new Map<string, VikunjaTask[]>();

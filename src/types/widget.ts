@@ -140,6 +140,7 @@ export interface GeneralConfig {
   createTriggerMode: 'click_selected' | 'double_click';
   quickAddOpenDetails?: boolean;
   weekStartDay?: WeekStartDay;
+  monthWeekStartDay?: WeekStartDay;
   autoCheckUpdates?: boolean;
 }
 
@@ -158,6 +159,7 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   createTriggerMode: 'click_selected',
   quickAddOpenDetails: false,
   weekStartDay: 'monday',
+  monthWeekStartDay: 'monday',
   autoCheckUpdates: true,
 };
 

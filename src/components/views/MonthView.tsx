@@ -4,7 +4,7 @@ import { CSS } from '@dnd-kit/utilities';
 import dayjs from 'dayjs';
 import { Check, Plus, Repeat } from 'lucide-react';
 import { VikunjaProject, VikunjaTask } from '../../types/vikunja';
-import { WidgetThemeConfig } from '../../types/widget';
+import { WeekStartDay, WidgetThemeConfig } from '../../types/widget';
 import { getChineseCalendarInfo } from '../../utils/chineseLunar';
 import { useHolidayStore } from '../../services/holidaySubscription';
 import {
@@ -24,10 +24,12 @@ import {
 } from '../../utils/calendarGrid';
 import { DayTasksPopover } from '../layout/DayTasksPopover';
 
-const WEEKDAY_HEADERS = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+const WEEKDAY_HEADERS_MONDAY = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+const WEEKDAY_HEADERS_SUNDAY = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
 interface MonthViewProps {
   anchorMonth: Date;
+  weekStartDay?: WeekStartDay;
   selectedDateKey: string | null;
   tasks: VikunjaTask[];
   projects: VikunjaProject[];
@@ -556,6 +558,7 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
 
 export const MonthView: React.FC<MonthViewProps> = ({
   anchorMonth,
+  weekStartDay = 'monday',
   selectedDateKey,
   tasks,
   projects,
@@ -585,9 +588,19 @@ export const MonthView: React.FC<MonthViewProps> = ({
   const weather = useWeatherStore((s) => s.weather);
 
   const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
+  const weekdayHeaders =
+    weekStartDay === 'sunday' ? WEEKDAY_HEADERS_SUNDAY : WEEKDAY_HEADERS_MONDAY;
   const layout = useMemo(
-    () => layoutMonthTasks(anchorMonth, tasks, projects, defaultTaskColor, projectColors),
-    [anchorMonth, tasks, projects, defaultTaskColor, projectColors],
+    () =>
+      layoutMonthTasks(
+        anchorMonth,
+        tasks,
+        projects,
+        defaultTaskColor,
+        projectColors,
+        weekStartDay,
+      ),
+    [anchorMonth, tasks, projects, defaultTaskColor, projectColors, weekStartDay],
   );
 
   const gridStartDay = useMemo(
@@ -910,7 +923,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
         style={{ fontSize: `${Math.max(10, dateFontSize - 0.5)}px` }}
         className="grid h-6 shrink-0 grid-cols-7 items-center text-center font-medium opacity-90"
       >
-        {WEEKDAY_HEADERS.map((label) => (
+        {weekdayHeaders.map((label) => (
           <div key={label}>{label}</div>
         ))}
       </div>

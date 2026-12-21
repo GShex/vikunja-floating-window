@@ -129,7 +129,7 @@ function getQueryParams(): { windowLabel: string; tab: string } {
 function shiftIsoDateToTargetDay(rawIso: string, targetDateKey: string): string {
   const parsed = parseVikunjaDate(rawIso);
   if (!parsed) {
-    return dayjs(`${targetDateKey}T23:59:00`).toISOString();
+    return dayjs(`${targetDateKey}T00:00:00`).toISOString();
   }
   const orig = dayjs(parsed);
   const target = dayjs(targetDateKey);
@@ -1054,9 +1054,11 @@ export const App: React.FC = () => {
         ? dayjs(anchorDate).format('YYYY-MM-DD')
         : selectedDateKey || dayjs().format('YYYY-MM-DD');
     const dueTime =
-      generalConfig.defaultDueTime && generalConfig.defaultDueTime !== '23:59'
+      generalConfig.defaultDueTime &&
+      generalConfig.defaultDueTime !== '23:59' &&
+      generalConfig.defaultDueTime !== '00:00'
         ? generalConfig.defaultDueTime
-        : '23:59';
+        : '00:00';
     const dueIso = dayjs(`${targetDay}T${dueTime}:00`).toISOString();
     const defaultOffsets = layout.defaultReminderOffsets || [];
     const reminders = defaultOffsets.map((period) => ({

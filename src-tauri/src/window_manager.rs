@@ -343,6 +343,22 @@ fn default_quiet_hours_start() -> String {
     "23:00".to_string()
 }
 
+fn default_due_without_reminder_time() -> String {
+    "09:00".to_string()
+}
+
+fn normalize_hhmm_or_default(raw: &str, fallback: &str) -> String {
+    let mut parts = raw.trim().split(':');
+    if let (Some(h_str), Some(m_str), None) = (parts.next(), parts.next(), parts.next()) {
+        if let (Ok(h), Ok(m)) = (h_str.parse::<u32>(), m_str.parse::<u32>()) {
+            if h < 24 && m < 60 {
+                return format!("{h:02}:{m:02}");
+            }
+        }
+    }
+    fallback.to_string()
+}
+
 fn default_quiet_hours_end() -> String {
     "08:00".to_string()
 }
@@ -368,6 +384,8 @@ pub struct NotificationConfig {
     pub sound_enabled: bool,
     #[serde(default)]
     pub notify_on_due_without_reminder: bool,
+    #[serde(default = "default_due_without_reminder_time")]
+    pub due_without_reminder_time: String,
     #[serde(default)]
     pub quiet_hours_enabled: bool,
     #[serde(default = "default_quiet_hours_start")]
@@ -388,6 +406,7 @@ impl Default for NotificationConfig {
             show_dismiss_progress_bar: true,
             sound_enabled: true,
             notify_on_due_without_reminder: false,
+            due_without_reminder_time: default_due_without_reminder_time(),
             quiet_hours_enabled: false,
             quiet_hours_start: default_quiet_hours_start(),
             quiet_hours_end: default_quiet_hours_end(),
@@ -657,7 +676,9 @@ impl WindowManagerState {
             layout.editor_width = default_editor_width();
             layout.editor_height = default_editor_height();
         }
-        if layout.general_config.default_due_time == "23:59" {
+        if layout.general_config.default_due_time == "23:59"
+            || layout.general_config.default_due_time == "00:00"
+        {
             layout.general_config.default_due_time.clear();
         }
         if layout.general_config.edge_hide_delay_ms == 320 {
@@ -1621,7 +1642,7 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
         magnetic_snap_enabled: general_config.magnetic_snap_enabled,
         magnetic_snap_threshold: general_config.magnetic_snap_threshold.clamp(4, 32),
         magnetic_snap_gap: general_config.magnetic_snap_gap.clamp(0, 20),
-        default_due_time: if trimmed_due == "23:59" {
+        default_due_time: if trimmed_due == "23:59" || trimmed_due == "00:00" {
             String::new()
         } else {
             trimmed_due
@@ -2626,6 +2647,8 @@ pub fn update_notification_config(
     notification_config.auto_dismiss_sec = notification_config.auto_dismiss_sec.min(300);
     notification_config.default_snooze_minutes =
         notification_config.default_snooze_minutes.clamp(1, 240);
+    notification_config.due_without_reminder_time =
+        normalize_hhmm_or_default(&notification_config.due_without_reminder_time, "09:00");
 
     let state = app.state::<WindowManagerState>();
     {
@@ -2748,7 +2771,27 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_filter_rect_in_bounds, GeneralConfig};
+    use super::{
+        compute_filter_rect_in_bounds, normalize_hhmm_or_default, GeneralConfig,
+        NotificationConfig,
+    };
+
+    #[test]
+    fn notification_config_due_without_reminder_time_defaults_and_normalizes() {
+        let legacy: NotificationConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.due_without_reminder_time, "09:00");
+
+        let explicit: NotificationConfig =
+            serde_json::from_str(r#"{"dueWithoutReminderTime":"15:00"}"#).unwrap();
+        assert_eq!(explicit.due_without_reminder_time, "15:00");
+        let json = serde_json::to_string(&explicit).unwrap();
+        assert!(json.contains(r#""dueWithoutReminderTime":"15:00""#));
+
+        assert_eq!(normalize_hhmm_or_default("9:5", "09:00"), "09:05");
+        assert_eq!(normalize_hhmm_or_default("00:00", "09:00"), "00:00");
+        assert_eq!(normalize_hhmm_or_default("", "09:00"), "09:00");
+        assert_eq!(normalize_hhmm_or_default("25:99", "09:00"), "09:00");
+    }
 
     #[test]
     fn general_config_month_week_start_day_defaults_and_roundtrips() {

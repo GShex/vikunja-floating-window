@@ -5,6 +5,7 @@ import { Plus, X } from 'lucide-react';
 import { VikunjaProject, VikunjaTask } from '../../types/vikunja';
 import { WidgetThemeConfig } from '../../types/widget';
 import {
+  compareTaskDueOrder,
   getTaskFontOpticalStyle,
   getTaskSpanRange,
   resolveTaskBarStyle,
@@ -42,7 +43,7 @@ export function getDayAllTasksSorted(dateKey: string, tasks: VikunjaTask[]): Vik
     if ((b.priority || 0) !== (a.priority || 0)) {
       return (b.priority || 0) - (a.priority || 0);
     }
-    return (a.due_date || '').localeCompare(b.due_date || '');
+    return compareTaskDueOrder(a, b);
   });
 
   return result;

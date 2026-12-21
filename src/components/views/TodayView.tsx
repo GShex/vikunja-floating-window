@@ -15,7 +15,9 @@ import {
 } from '../../types/vikunja';
 import { WidgetThemeConfig } from '../../types/widget';
 import {
+  compareTaskDueOrder,
   getTaskFontOpticalStyle,
+  isDateOnlyDueTime,
   resolveProjectColor,
   resolveTaskBarStyle,
   resolveTaskColor,
@@ -99,7 +101,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
       if ((b.priority || 0) !== (a.priority || 0)) {
         return (b.priority || 0) - (a.priority || 0);
       }
-      return (a.due_date || '').localeCompare(b.due_date || '');
+      return compareTaskDueOrder(a, b);
     });
 
     return { overdueTasks: overdue, todayTasks: today, doneTodayTasks: done };
@@ -130,9 +132,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
     const optical = getTaskFontOpticalStyle(taskFontSize);
     const due = parseVikunjaDate(task.due_date);
     const timeLabel =
-      due && !(dayjs(due).hour() === 23 && dayjs(due).minute() === 59)
-        ? dayjs(due).format('HH:mm')
-        : null;
+      due && !isDateOnlyDueTime(due) ? dayjs(due).format('HH:mm') : null;
     const proj = projectMap.get(task.project_id);
     const hasRepeat = (task.repeat_after ?? 0) > 0 || task.repeat_mode === 1;
     const customH =

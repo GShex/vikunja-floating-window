@@ -885,7 +885,8 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
             <div className="w-36">
               <TimePickerField
                 value={
-                  generalConfig.defaultDueTime === '23:59'
+                  generalConfig.defaultDueTime === '23:59' ||
+                  generalConfig.defaultDueTime === '00:00'
                     ? ''
                     : generalConfig.defaultDueTime
                 }

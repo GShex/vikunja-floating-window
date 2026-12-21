@@ -2,7 +2,7 @@ use crate::snapshot_store::SnapshotStoreState;
 use crate::window_manager::{
     push_reminder_alerts, NotificationConfig, ReminderAlertPayload, WindowManagerState,
 };
-use chrono::{DateTime, Datelike, Duration, Local, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike, Utc};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -46,6 +46,43 @@ fn parse_hhmm_minutes(raw: &str) -> Option<u32> {
         return None;
     }
     Some(h * 60 + m)
+}
+
+pub fn is_date_only_local_time(local_dt: DateTime<Local>) -> bool {
+    let h = local_dt.hour();
+    let m = local_dt.minute();
+    (h == 0 && m == 0) || (h == 23 && m == 59)
+}
+
+pub fn format_due_text(due_dt: DateTime<Utc>) -> String {
+    let local_due = due_dt.with_timezone(&Local);
+    if is_date_only_local_time(local_due) {
+        format!("截止 {}", local_due.format("%m-%d"))
+    } else {
+        format!("截止 {}", local_due.format("%m-%d %H:%M"))
+    }
+}
+
+pub fn resolve_due_without_reminder_trigger_time(
+    due_dt: DateTime<Utc>,
+    cfg: &NotificationConfig,
+) -> DateTime<Utc> {
+    let local_due = due_dt.with_timezone(&Local);
+    if !is_date_only_local_time(local_due) {
+        return due_dt;
+    }
+    let mins = parse_hhmm_minutes(&cfg.due_without_reminder_time).unwrap_or(9 * 60);
+    let target_h = mins / 60;
+    let target_m = mins % 60;
+    let date = local_due.date_naive();
+    let Some(naive_target) = date.and_hms_opt(target_h, target_m, 0) else {
+        return due_dt;
+    };
+    match Local.from_local_datetime(&naive_target) {
+        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(early, _) => early.with_timezone(&Utc),
+        chrono::LocalResult::None => due_dt,
+    }
 }
 
 pub fn is_in_quiet_hours(cfg: &NotificationConfig, local_now: DateTime<Local>) -> bool {
@@ -287,12 +324,7 @@ pub fn start_reminder_daemon(app: AppHandle) {
 
                 let due_dt_opt = parse_valid_rfc3339(task.get("due_date").and_then(|v| v.as_str()));
                 let due_text = due_dt_opt
-                    .map(|dt| {
-                        format!(
-                            "截止 {}",
-                            dt.with_timezone(&Local).format("%m-%d %H:%M")
-                        )
-                    })
+                    .map(format_due_text)
                     .unwrap_or_else(|| "即将到期".to_string());
 
                 let reminders = task.get("reminders").and_then(|v| v.as_array());
@@ -340,9 +372,10 @@ pub fn start_reminder_daemon(app: AppHandle) {
 
                 if cfg.notify_on_due_without_reminder && !has_explicit {
                     if let Some(due_dt) = due_dt_opt {
-                        if due_dt >= window_start && due_dt <= now {
-                            let due_ts = due_dt.timestamp();
-                            let key = format!("{task_id}:due:{due_ts}");
+                        let trigger_at = resolve_due_without_reminder_trigger_time(due_dt, &cfg);
+                        if trigger_at >= window_start && trigger_at <= now {
+                            let trig_ts = trigger_at.timestamp();
+                            let key = format!("{task_id}:due:{trig_ts}");
                             if !history.contains_key(&key) {
                                 pending_batch.push(ReminderAlertPayload {
                                     alert_key: key.clone(),
@@ -376,9 +409,13 @@ pub fn start_reminder_daemon(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_in_quiet_hours;
+    use super::{
+        format_due_text, is_in_quiet_hours, resolve_due_without_reminder_trigger_time,
+        resolve_reminder_trigger_time,
+    };
     use crate::window_manager::NotificationConfig;
-    use chrono::{Local, TimeZone};
+    use chrono::{Duration, Local, TimeZone, Utc};
+    use serde_json::json;
 
     fn local_time(h: u32, m: u32) -> chrono::DateTime<Local> {
         Local
@@ -425,5 +462,80 @@ mod tests {
         assert!(is_in_quiet_hours(&cfg, local_time(13, 0)));
         assert!(!is_in_quiet_hours(&cfg, local_time(14, 0)));
         assert!(!is_in_quiet_hours(&cfg, local_time(22, 0)));
+    }
+
+    #[test]
+    fn test_due_without_reminder_resolves_date_only_and_preserves_explicit_time() {
+        let cfg_09 = NotificationConfig {
+            due_without_reminder_time: "09:00".to_string(),
+            ..Default::default()
+        };
+        let cfg_1830 = NotificationConfig {
+            due_without_reminder_time: "18:30".to_string(),
+            ..Default::default()
+        };
+        let cfg_invalid = NotificationConfig {
+            due_without_reminder_time: "".to_string(),
+            ..Default::default()
+        };
+
+        let due_midnight = local_time(0, 0).with_timezone(&Utc);
+        let due_legacy = local_time(23, 59).with_timezone(&Utc);
+        let due_explicit = local_time(15, 30).with_timezone(&Utc);
+
+        assert_eq!(
+            resolve_due_without_reminder_trigger_time(due_midnight, &cfg_09),
+            local_time(9, 0).with_timezone(&Utc)
+        );
+        assert_eq!(
+            resolve_due_without_reminder_trigger_time(due_legacy, &cfg_1830),
+            local_time(18, 30).with_timezone(&Utc)
+        );
+        assert_eq!(
+            resolve_due_without_reminder_trigger_time(due_midnight, &cfg_invalid),
+            local_time(9, 0).with_timezone(&Utc)
+        );
+        assert_eq!(
+            resolve_due_without_reminder_trigger_time(due_explicit, &cfg_09),
+            due_explicit
+        );
+    }
+
+    #[test]
+    fn test_format_due_text_hides_date_only_times() {
+        let due_midnight = local_time(0, 0).with_timezone(&Utc);
+        let due_legacy = local_time(23, 59).with_timezone(&Utc);
+        let due_explicit = local_time(15, 30).with_timezone(&Utc);
+
+        assert_eq!(format_due_text(due_midnight), "截止 12-13");
+        assert_eq!(format_due_text(due_legacy), "截止 12-13");
+        assert_eq!(format_due_text(due_explicit), "截止 12-13 15:30");
+    }
+
+    #[test]
+    fn test_explicit_relative_reminder_uses_raw_due_date() {
+        let due_midnight = local_time(0, 0).with_timezone(&Utc);
+        let task = json!({
+            "due_date": due_midnight.to_rfc3339()
+        });
+        let rem_on_time = json!({
+            "reminder": "0001-01-01T00:00:00Z",
+            "relative_to": "due_date",
+            "relative_period": 0
+        });
+        let rem_before_1h = json!({
+            "reminder": "0001-01-01T00:00:00Z",
+            "relative_to": "due_date",
+            "relative_period": -3600
+        });
+
+        assert_eq!(
+            resolve_reminder_trigger_time(&task, &rem_on_time),
+            Some(due_midnight)
+        );
+        assert_eq!(
+            resolve_reminder_trigger_time(&task, &rem_before_1h),
+            Some(due_midnight - Duration::hours(1))
+        );
     }
 }

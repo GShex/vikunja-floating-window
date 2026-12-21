@@ -46,6 +46,33 @@ export function getWeekStartDayjs(
   return d.subtract(offset, 'day');
 }
 
+export function isDateOnlyDueTime(date: Date | dayjs.Dayjs | null | undefined): boolean {
+  if (!date) return false;
+  const d = dayjs(date);
+  const h = d.hour();
+  const m = d.minute();
+  return (h === 0 && m === 0) || (h === 23 && m === 59);
+}
+
+export function compareTaskDueOrder(a: VikunjaTask, b: VikunjaTask): number {
+  const da = parseVikunjaDate(a.due_date);
+  const db = parseVikunjaDate(b.due_date);
+  if (!da && !db) return 0;
+  if (!da) return 1;
+  if (!db) return -1;
+  const dayA = dayjs(da).format('YYYY-MM-DD');
+  const dayB = dayjs(db).format('YYYY-MM-DD');
+  if (dayA !== dayB) {
+    return dayA.localeCompare(dayB);
+  }
+  const aDateOnly = isDateOnlyDueTime(da);
+  const bDateOnly = isDateOnlyDueTime(db);
+  if (aDateOnly !== bDateOnly) {
+    return aDateOnly ? -1 : 1;
+  }
+  return dayjs(da).valueOf() - dayjs(db).valueOf();
+}
+
 export function resolveProjectColor(
   project: VikunjaProject | undefined,
   projectColors?: Record<string, string>,
@@ -290,7 +317,7 @@ export function layoutMonthTasks(
       if ((b.priority || 0) !== (a.priority || 0)) {
         return (b.priority || 0) - (a.priority || 0);
       }
-      return (a.due_date || '').localeCompare(b.due_date || '');
+      return compareTaskDueOrder(a, b);
     });
     singleTasksByDay.set(k, list);
   }

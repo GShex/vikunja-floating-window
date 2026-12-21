@@ -42,6 +42,14 @@ const SNOOZE_OPTIONS = [
   { value: 60, label: '1小时' },
 ];
 
+const DUE_REMINDER_TIME_PRESETS = [
+  { label: '09:00', value: '09:00' },
+  { label: '12:00', value: '12:00' },
+  { label: '15:00', value: '15:00' },
+  { label: '18:00', value: '18:00' },
+  { label: '21:00', value: '21:00' },
+];
+
 export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps> = ({
   notificationConfig,
   onUpdateNotificationConfig,
@@ -240,15 +248,61 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
           触发规则与免打扰
         </div>
 
-        <label className="flex cursor-pointer items-center justify-between rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5">
-          <span className="text-[11px]">未设提醒的到期事项也准时提醒</span>
-          <input
-            type="checkbox"
-            checked={notificationConfig.notifyOnDueWithoutReminder}
-            onChange={(e) => patch({ notifyOnDueWithoutReminder: e.target.checked })}
-            className="h-4 w-4 cursor-pointer"
-          />
-        </label>
+        <div className="space-y-2 rounded-md border border-white/10 bg-white/5 p-2.5">
+          <label className="flex cursor-pointer items-center justify-between">
+            <span className="text-[11px] font-medium text-slate-100">
+              未设提醒的到期事项也准时提醒
+            </span>
+            <input
+              type="checkbox"
+              checked={notificationConfig.notifyOnDueWithoutReminder}
+              onChange={(e) => patch({ notifyOnDueWithoutReminder: e.target.checked })}
+              className="h-4 w-4 shrink-0 cursor-pointer"
+            />
+          </label>
+
+          {notificationConfig.notifyOnDueWithoutReminder && (
+            <div className="space-y-1.5 border-t border-white/10 pt-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-300">未设提醒的到期事项的提醒时间</span>
+                <span className="text-[10px] text-slate-400">仅无具体截止时间时生效</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {DUE_REMINDER_TIME_PRESETS.map((opt) => {
+                  const current = notificationConfig.dueWithoutReminderTime || '09:00';
+                  const active = current === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => patch({ dueWithoutReminderTime: opt.value })}
+                      className={`rounded-full px-2 py-0.5 text-[10.5px] transition ${
+                        active
+                          ? 'accent-solid-btn font-semibold'
+                          : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+                <div className="w-36">
+                  <TimePickerField
+                    value={
+                      DUE_REMINDER_TIME_PRESETS.some(
+                        (o) => o.value === (notificationConfig.dueWithoutReminderTime || '09:00'),
+                      )
+                        ? ''
+                        : notificationConfig.dueWithoutReminderTime || ''
+                    }
+                    onChange={(hhmm) => patch({ dueWithoutReminderTime: hhmm || '09:00' })}
+                    placeholder="自定义时间"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="space-y-2 rounded-md border border-white/10 bg-white/5 p-2.5">
           <label className="flex cursor-pointer items-center justify-between">

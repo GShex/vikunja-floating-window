@@ -125,7 +125,7 @@ function toLocalDateAndTime(raw?: string | null): { date: string; time: string }
 
 function combineDateAndTime(date: string, time: string): string {
   if (!date) return VIKUNJA_EMPTY_DATE;
-  const hhmm = time || '23:59';
+  const hhmm = time || '00:00';
   return dayjs(`${date}T${hhmm}:00`).toISOString();
 }
 
@@ -267,7 +267,7 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
       setProjectId(t.project_id);
       const due = toLocalDateAndTime(t.due_date);
       setDueDate(due.date);
-      setDueTime(due.time === '23:59' ? '' : due.time);
+      setDueTime(due.time === '00:00' || due.time === '23:59' ? '' : due.time);
 
       const st = toLocalDateAndTime(t.start_date);
       const ed = toLocalDateAndTime(t.end_date);
@@ -316,7 +316,7 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
       setDone(false);
       setProjectId(target.defaultProjectId);
       setDueDate(target.initialDateKey || dayjs().format('YYYY-MM-DD'));
-      setDueTime(defaultDueTime === '23:59' ? '' : defaultDueTime);
+      setDueTime(defaultDueTime === '00:00' || defaultDueTime === '23:59' ? '' : defaultDueTime);
       setStartDate('');
       setEndDate('');
       setShowSpan(false);

@@ -20,10 +20,12 @@ import {
 } from '../../services/weatherService';
 import {
   SpanningBarSegment,
+  compareTaskDueOrder,
   computeTaskBarLayout,
   getTaskFontOpticalStyle,
   getTaskSpanRange,
   getWeekStartDayjs,
+  isDateOnlyDueTime,
   resolveTaskBarStyle,
   resolveTaskColor,
 } from '../../utils/calendarGrid';
@@ -103,11 +105,8 @@ const DraggableWeekCard: React.FC<{
 
   const dueDate = parseVikunjaDate(task.due_date);
   const timeStr = useMemo(() => {
-    if (!dueDate) return null;
-    const d = dayjs(dueDate);
-    if (d.hour() === 23 && d.minute() === 59) return null;
-    if (d.hour() === 0 && d.minute() === 0) return null;
-    return d.format('HH:mm');
+    if (!dueDate || isDateOnlyDueTime(dueDate)) return null;
+    return dayjs(dueDate).format('HH:mm');
   }, [dueDate]);
 
   const hasRepeat = (task.repeat_after ?? 0) > 0 || task.repeat_mode === 1;
@@ -283,11 +282,8 @@ const DraggableWeekSpanBar: React.FC<{
 
   const dueDate = parseVikunjaDate(seg.task.due_date);
   const timeStr = useMemo(() => {
-    if (!dueDate) return null;
-    const d = dayjs(dueDate);
-    if (d.hour() === 23 && d.minute() === 59) return null;
-    if (d.hour() === 0 && d.minute() === 0) return null;
-    return d.format('HH:mm');
+    if (!dueDate || isDateOnlyDueTime(dueDate)) return null;
+    return dayjs(dueDate).format('HH:mm');
   }, [dueDate]);
 
   const hasRepeat = (seg.task.repeat_after ?? 0) > 0 || seg.task.repeat_mode === 1;
@@ -982,7 +978,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
         if ((b.priority || 0) !== (a.priority || 0)) {
           return (b.priority || 0) - (a.priority || 0);
         }
-        return (a.due_date || '').localeCompare(b.due_date || '');
+        return compareTaskDueOrder(a, b);
       });
       byDay.set(k, list);
     }

@@ -86,6 +86,7 @@ export interface NotificationConfig {
   showDismissProgressBar?: boolean;
   soundEnabled: boolean;
   notifyOnDueWithoutReminder: boolean;
+  dueWithoutReminderTime?: string;
   quietHoursEnabled: boolean;
   quietHoursStart: string;
   quietHoursEnd: string;
@@ -100,6 +101,7 @@ export const DEFAULT_NOTIFICATION_CONFIG: NotificationConfig = {
   showDismissProgressBar: true,
   soundEnabled: true,
   notifyOnDueWithoutReminder: false,
+  dueWithoutReminderTime: '09:00',
   quietHoursEnabled: false,
   quietHoursStart: '23:00',
   quietHoursEnd: '08:00',

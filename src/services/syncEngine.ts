@@ -55,6 +55,7 @@ function normalizeSnapshot(snap: VikunjaSnapshot): VikunjaSnapshot {
 interface SyncStoreState {
   snapshot: VikunjaSnapshot;
   authMeta: VikunjaAuthMeta;
+  authMetaLoaded: boolean;
   toastMessage: string | null;
   isLeader: boolean;
   setSnapshot: (s: VikunjaSnapshot) => void;
@@ -86,10 +87,11 @@ const EMPTY_SNAPSHOT: VikunjaSnapshot = {
 export const useSyncStore = create<SyncStoreState>((set) => ({
   snapshot: EMPTY_SNAPSHOT,
   authMeta: EMPTY_AUTH,
+  authMetaLoaded: false,
   toastMessage: null,
   isLeader: false,
   setSnapshot: (snapshot) => set({ snapshot: normalizeSnapshot(snapshot) }),
-  setAuthMeta: (authMeta) => set({ authMeta }),
+  setAuthMeta: (authMeta) => set({ authMeta, authMetaLoaded: true }),
   setToastMessage: (toastMessage) => set({ toastMessage }),
   setIsLeader: (isLeader) => set({ isLeader }),
 }));

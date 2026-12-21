@@ -21,47 +21,75 @@ interface AuthModalProps {
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
-  const [serverUrl, setServerUrl] = useState('');
-  const [authMode, setAuthMode] = useState<AuthMode>('token');
+  const initialMeta = useSyncStore.getState().authMeta;
+  const initialLoaded = useSyncStore.getState().authMetaLoaded;
+
+  const [ready, setReady] = useState(initialLoaded);
+  const [serverUrl, setServerUrl] = useState(initialMeta.serverUrl || '');
+  const [authMode, setAuthMode] = useState<AuthMode>(initialMeta.authMode || 'token');
   const [apiToken, setApiToken] = useState('');
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(initialMeta.username || '');
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [needTotp, setNeedTotp] = useState(false);
-  const [allowInsecureCerts, setAllowInsecureCerts] = useState(false);
+  const [allowInsecureCerts, setAllowInsecureCerts] = useState(
+    Boolean(initialMeta.allowInsecureCerts),
+  );
 
-  const [meta, setMeta] = useState<VikunjaAuthMeta | null>(null);
-  const [syncIntervalSec, setSyncIntervalSec] = useState(60);
+  const [meta, setMeta] = useState<VikunjaAuthMeta | null>(initialLoaded ? initialMeta : null);
+  const [syncIntervalSec, setSyncIntervalSec] = useState(initialMeta.syncIntervalSec || 60);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const snapshot = useSyncStore((s) => s.snapshot);
   const storeAuthMeta = useSyncStore((s) => s.authMeta);
+  const storeAuthMetaLoaded = useSyncStore((s) => s.authMetaLoaded);
 
   useEffect(() => {
-    if (storeAuthMeta.loggedIn) {
-      setMeta((prev) =>
-        prev && prev.serverUrl === storeAuthMeta.serverUrl
-          ? { ...prev, ...storeAuthMeta }
-          : storeAuthMeta,
-      );
+    if (!storeAuthMetaLoaded) return;
+    setMeta((prev) => {
+      if (
+        prev &&
+        prev.loggedIn === storeAuthMeta.loggedIn &&
+        prev.serverUrl === storeAuthMeta.serverUrl &&
+        prev.username === storeAuthMeta.username &&
+        prev.authMode === storeAuthMeta.authMode &&
+        prev.serverVersion === storeAuthMeta.serverVersion &&
+        prev.syncIntervalSec === storeAuthMeta.syncIntervalSec &&
+        prev.allowInsecureCerts === storeAuthMeta.allowInsecureCerts
+      ) {
+        return prev;
+      }
+      return storeAuthMeta;
+    });
+  }, [storeAuthMeta, storeAuthMetaLoaded]);
+
+  useEffect(() => {
+    if (initialLoaded && initialMeta.authMode !== 'token') {
+      return;
     }
-  }, [storeAuthMeta]);
-
-  useEffect(() => {
+    let cancelled = false;
     invoke<VikunjaCredentialsPayload>('load_vikunja_credentials')
       .then((res) => {
+        if (cancelled) return;
+        useSyncStore.getState().setAuthMeta(res.meta);
         setMeta(res.meta);
         setSyncIntervalSec(res.meta.syncIntervalSec || 60);
-        if (res.meta.serverUrl) setServerUrl(res.meta.serverUrl);
+        setServerUrl(res.meta.serverUrl || '');
         setAuthMode(res.meta.authMode || 'token');
         setAllowInsecureCerts(Boolean(res.meta.allowInsecureCerts));
-        if (res.meta.username) setUsername(res.meta.username);
+        setUsername(res.meta.username || '');
         if (res.meta.authMode === 'token' && res.secret.token) {
           setApiToken(res.secret.token);
         }
       })
-      .catch(console.error);
+      .catch(console.error)
+      .finally(() => {
+        if (!cancelled) setReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -202,6 +230,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
     setNeedTotp(false);
     setStatusMsg('已清除本地凭据');
   };
+
+  if (!ready) {
+    return <div className="min-h-[300px]" />;
+  }
 
   return (
     <div className="space-y-4 text-xs text-slate-100 select-none">

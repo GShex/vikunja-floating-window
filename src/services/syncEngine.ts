@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import dayjs from 'dayjs';
 import { create } from 'zustand';
 import {
@@ -22,6 +22,7 @@ import {
   fetchAllLabels,
   fetchAllProjects,
   fetchAllTasks,
+  fetchServerInfo,
   loginWithPassword,
   refreshSessionToken,
   shouldRefreshJwt,
@@ -108,6 +109,7 @@ let activeSyncPromise: Promise<void> | null = null;
 let activeAuthPromise: Promise<AuthorizedContext | null> | null = null;
 const executedCreateMutationIds = new Set<string>();
 let initializedForWindow: string | null = null;
+let startupServerInfoChecked = false;
 let pollTimer: number | null = null;
 let wakeTimer: number | null = null;
 let activePollIntervalSec = 60;
@@ -615,6 +617,37 @@ export async function createNewVikunjaLabel(title: string): Promise<VikunjaLabel
   return created;
 }
 
+async function refreshServerVersionOnStartup(): Promise<void> {
+  if (startupServerInfoChecked) return;
+  startupServerInfoChecked = true;
+  try {
+    const creds = await invoke<VikunjaCredentialsPayload>('load_vikunja_credentials');
+    if (!creds.meta.loggedIn || !creds.meta.serverUrl) return;
+    const info = await fetchServerInfo({
+      serverUrl: creds.meta.serverUrl,
+      token: '',
+      allowInsecureCerts: creds.meta.allowInsecureCerts,
+    });
+    const nextVersion = info.version?.trim() || null;
+    if (!nextVersion || nextVersion === creds.meta.serverVersion) return;
+
+    const latest = await invoke<VikunjaCredentialsPayload>('load_vikunja_credentials');
+    if (!latest.meta.loggedIn || latest.meta.serverUrl !== creds.meta.serverUrl) return;
+    const nextMeta: VikunjaAuthMeta = {
+      ...latest.meta,
+      serverVersion: nextVersion,
+    };
+    await invoke('save_vikunja_credentials', {
+      payload: { meta: nextMeta, secret: latest.secret },
+      silent: true,
+    });
+    useSyncStore.getState().setAuthMeta(nextMeta);
+    await emit('vikunja:auth-meta-updated', nextMeta).catch(() => {});
+  } catch {
+    // 启动版本检测失败不影响正常使用
+  }
+}
+
 export async function initSyncBridge(windowLabel: string): Promise<() => void> {
   if (initializedForWindow === windowLabel) {
     return () => {};
@@ -648,11 +681,18 @@ export async function initSyncBridge(windowLabel: string): Promise<() => void> {
     }
   });
 
+  const unlistenAuthMeta = await listen<VikunjaAuthMeta>('vikunja:auth-meta-updated', (e) => {
+    useSyncStore.getState().setAuthMeta(e.payload);
+  });
+
   const unlistenLeader = await listen<string>('vikunja:leader-changed', (e) => {
     const isNowLeader = e.payload === windowLabel;
     useSyncStore.getState().setIsLeader(isNowLeader);
     if (isNowLeader) {
       scheduleLeaderPolling(useSyncStore.getState().authMeta.syncIntervalSec);
+      if (useSyncStore.getState().authMeta.loggedIn) {
+        refreshServerVersionOnStartup().catch(console.error);
+      }
       syncNow(true).catch(console.error);
     }
   });
@@ -677,6 +717,7 @@ export async function initSyncBridge(windowLabel: string): Promise<() => void> {
   window.addEventListener('online', handleOnline);
 
   if (leader === windowLabel && creds.meta.loggedIn) {
+    refreshServerVersionOnStartup().catch(console.error);
     syncNow(true).catch(console.error);
   }
 
@@ -696,6 +737,7 @@ export async function initSyncBridge(windowLabel: string): Promise<() => void> {
   return () => {
     unlistenSnap();
     unlistenAuth();
+    unlistenAuthMeta();
     unlistenLeader();
     unlistenMut();
     unlistenTrigger();

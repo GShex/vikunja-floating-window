@@ -137,20 +137,64 @@ pub fn load_vikunja_credentials(app: AppHandle) -> Result<VikunjaCredentialsPayl
     Ok(VikunjaCredentialsPayload { meta, secret })
 }
 
+fn cleared_meta_preserving_server(prev: VikunjaAuthMeta) -> VikunjaAuthMeta {
+    VikunjaAuthMeta {
+        server_url: prev.server_url,
+        auth_mode: prev.auth_mode,
+        username: String::new(),
+        allow_insecure_certs: prev.allow_insecure_certs,
+        server_version: None,
+        tasks_endpoint_mode: TasksEndpointMode::default(),
+        logged_in: false,
+        sync_interval_sec: prev.sync_interval_sec,
+    }
+}
+
 #[tauri::command]
 pub fn clear_vikunja_credentials(app: AppHandle) -> Result<(), String> {
     if let Ok(entry) = Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
         let _ = entry.delete_credential();
     }
-    let empty_meta = VikunjaAuthMeta::default();
-    let _ = fs::remove_file(meta_path(&app));
-    let _ = app.emit("vikunja:auth-updated", &empty_meta);
+    let path = meta_path(&app);
+    let prev_meta: VikunjaAuthMeta = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let preserved_meta = cleared_meta_preserving_server(prev_meta);
+    let meta_json = serde_json::to_string_pretty(&preserved_meta)
+        .map_err(|e| format!("Failed to serialize auth metadata: {e}"))?;
+    fs::write(&path, meta_json)
+        .map_err(|e| format!("Failed to persist auth metadata: {e}"))?;
+    let _ = app.emit("vikunja:auth-updated", &preserved_meta);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::VikunjaSecretBundle;
+    use super::{cleared_meta_preserving_server, AuthMode, TasksEndpointMode, VikunjaAuthMeta, VikunjaSecretBundle};
+
+    #[test]
+    fn clear_meta_preserves_server_url_and_clears_session_state() {
+        let prev = VikunjaAuthMeta {
+            server_url: "https://47.93.191.93:10443".to_string(),
+            auth_mode: AuthMode::Password,
+            username: "GShex".to_string(),
+            allow_insecure_certs: true,
+            server_version: Some("2.9.1".to_string()),
+            tasks_endpoint_mode: TasksEndpointMode::V1,
+            logged_in: true,
+            sync_interval_sec: 30,
+        };
+        let cleared = cleared_meta_preserving_server(prev);
+        assert_eq!(cleared.server_url, "https://47.93.191.93:10443");
+        assert_eq!(cleared.auth_mode, AuthMode::Password);
+        assert!(cleared.allow_insecure_certs);
+        assert_eq!(cleared.sync_interval_sec, 30);
+        assert!(!cleared.logged_in);
+        assert_eq!(cleared.username, "");
+        assert_eq!(cleared.server_version, None);
+        assert_eq!(cleared.tasks_endpoint_mode, TasksEndpointMode::Auto);
+    }
 
     #[test]
     fn secret_bundle_refresh_token_defaults_and_roundtrips() {

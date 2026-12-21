@@ -36,6 +36,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const snapshot = useSyncStore((s) => s.snapshot);
+  const storeAuthMeta = useSyncStore((s) => s.authMeta);
+
+  useEffect(() => {
+    if (storeAuthMeta.loggedIn) {
+      setMeta((prev) =>
+        prev && prev.serverUrl === storeAuthMeta.serverUrl
+          ? { ...prev, ...storeAuthMeta }
+          : storeAuthMeta,
+      );
+    }
+  }, [storeAuthMeta]);
 
   useEffect(() => {
     invoke<VikunjaCredentialsPayload>('load_vikunja_credentials')
@@ -184,6 +195,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
     }
     await invoke('clear_vikunja_credentials');
     setMeta(null);
+    setUsername('');
     setApiToken('');
     setPassword('');
     setTotpCode('');

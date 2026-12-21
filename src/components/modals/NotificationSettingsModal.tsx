@@ -251,7 +251,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
         <div className="space-y-2 rounded-md border border-white/10 bg-white/5 p-2.5">
           <label className="flex cursor-pointer items-center justify-between">
             <span className="text-[11px] font-medium text-slate-100">
-              未设提醒的到期事项也准时提醒
+              未设提醒的到期事项也提醒
             </span>
             <input
               type="checkbox"
@@ -263,10 +263,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
 
           {notificationConfig.notifyOnDueWithoutReminder && (
             <div className="space-y-1.5 border-t border-white/10 pt-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-300">未设提醒的到期事项的提醒时间</span>
-                <span className="text-[10px] text-slate-400">仅无具体截止时间时生效</span>
-              </div>
+              <div className="text-[11px] text-slate-300">提醒时间</div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {DUE_REMINDER_TIME_PRESETS.map((opt) => {
                   const current = notificationConfig.dueWithoutReminderTime || '09:00';

@@ -74,6 +74,8 @@ pub struct VikunjaSecretBundle {
     pub token: String,
     #[serde(default)]
     pub password: String,
+    #[serde(default)]
+    pub refresh_token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -96,6 +98,7 @@ fn meta_path(app: &AppHandle) -> PathBuf {
 pub fn save_vikunja_credentials(
     app: AppHandle,
     payload: VikunjaCredentialsPayload,
+    silent: Option<bool>,
 ) -> Result<(), String> {
     let entry =
         Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(|e| format!("Keyring init failed: {e}"))?;
@@ -110,7 +113,9 @@ pub fn save_vikunja_credentials(
     fs::write(meta_path(&app), meta_json)
         .map_err(|e| format!("Failed to persist auth metadata: {e}"))?;
 
-    let _ = app.emit("vikunja:auth-updated", &payload.meta);
+    if !silent.unwrap_or(false) {
+        let _ = app.emit("vikunja:auth-updated", &payload.meta);
+    }
     Ok(())
 }
 
@@ -141,4 +146,25 @@ pub fn clear_vikunja_credentials(app: AppHandle) -> Result<(), String> {
     let _ = fs::remove_file(meta_path(&app));
     let _ = app.emit("vikunja:auth-updated", &empty_meta);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VikunjaSecretBundle;
+
+    #[test]
+    fn secret_bundle_refresh_token_defaults_and_roundtrips() {
+        let legacy: VikunjaSecretBundle =
+            serde_json::from_str(r#"{"token":"t","password":"p"}"#).unwrap();
+        assert_eq!(legacy.token, "t");
+        assert_eq!(legacy.password, "p");
+        assert_eq!(legacy.refresh_token, "");
+
+        let modern: VikunjaSecretBundle =
+            serde_json::from_str(r#"{"token":"t","password":"p","refreshToken":"r123"}"#).unwrap();
+        assert_eq!(modern.refresh_token, "r123");
+
+        let json = serde_json::to_string(&modern).unwrap();
+        assert!(json.contains(r#""refreshToken":"r123""#));
+    }
 }

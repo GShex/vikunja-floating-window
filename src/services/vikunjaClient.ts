@@ -37,6 +37,8 @@ export interface ClientContext {
   tasksEndpointMode: TasksEndpointMode;
 }
 
+const CLIENT_USER_AGENT = 'VikunjaDesktopWidget/0.3.0';
+
 async function rawRequest(
   ctx: Pick<ClientContext, 'serverUrl' | 'token' | 'allowInsecureCerts'>,
   path: string,
@@ -44,6 +46,7 @@ async function rawRequest(
     method?: string;
     body?: unknown;
     skipAuth?: boolean;
+    cookie?: string;
   } = {},
 ): Promise<Response> {
   const base = normalizeServerUrl(ctx.serverUrl);
@@ -54,9 +57,13 @@ async function rawRequest(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
+    'User-Agent': CLIENT_USER_AGENT,
   };
   if (!options.skipAuth && ctx.token) {
     headers.Authorization = `Bearer ${ctx.token}`;
+  }
+  if (options.cookie) {
+    headers.Cookie = options.cookie;
   }
 
   return fetch(url, {
@@ -77,6 +84,7 @@ async function requestJson<T>(
     method?: string;
     body?: unknown;
     skipAuth?: boolean;
+    cookie?: string;
   } = {},
 ): Promise<{ data: T; headers: Headers }> {
   const resp = await rawRequest(ctx, path, options);
@@ -129,13 +137,32 @@ export async function verifyApiToken(
   };
 }
 
+export function extractRefreshTokenFromHeaders(headers: Headers): string | null {
+  const rawCookies: string[] = [];
+  const headersWithGetSetCookie = headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof headersWithGetSetCookie.getSetCookie === 'function') {
+    rawCookies.push(...headersWithGetSetCookie.getSetCookie());
+  }
+  const fallback = headers.get('set-cookie');
+  if (fallback && rawCookies.length === 0) {
+    rawCookies.push(fallback);
+  }
+  for (const cookieStr of rawCookies) {
+    const match = cookieStr.match(/(?:^|[;,]\s*)vikunja_refresh_token=([^;\s,]+)/);
+    if (match && match[1]) {
+      return match[1].trim();
+    }
+  }
+  return null;
+}
+
 export async function loginWithPassword(
   serverUrl: string,
   allowInsecureCerts: boolean,
   username: string,
   password: string,
   totpPasscode?: string,
-): Promise<{ token: string; version?: string }> {
+): Promise<{ token: string; refreshToken: string; version?: string }> {
   const body: Record<string, unknown> = {
     username,
     password,
@@ -144,35 +171,68 @@ export async function loginWithPassword(
   if (totpPasscode && totpPasscode.trim()) {
     body.totp_passcode = totpPasscode.trim();
   }
-  const { data } = await requestJson<{ token: string }>(
+  const { data, headers } = await requestJson<{ token: string }>(
     { serverUrl, token: '', allowInsecureCerts },
     '/login',
     { method: 'POST', body, skipAuth: true },
   );
+  const refreshToken = extractRefreshTokenFromHeaders(headers) || '';
   const info = await fetchServerInfo({ serverUrl, token: data.token, allowInsecureCerts });
-  return { token: data.token, version: info.version };
+  return { token: data.token, refreshToken, version: info.version };
 }
 
-export async function refreshJwtToken(
+export async function refreshSessionToken(
+  ctx: Pick<ClientContext, 'serverUrl' | 'allowInsecureCerts'>,
+  refreshToken?: string,
+): Promise<{ token: string; refreshToken: string | null }> {
+  const { data, headers } = await requestJson<{ token: string }>(
+    { ...ctx, token: '' },
+    '/user/token/refresh',
+    {
+      method: 'POST',
+      skipAuth: true,
+      cookie: refreshToken ? `vikunja_refresh_token=${refreshToken}` : undefined,
+    },
+  );
+  return {
+    token: data.token,
+    refreshToken: extractRefreshTokenFromHeaders(headers),
+  };
+}
+
+export async function logoutSession(
   ctx: Pick<ClientContext, 'serverUrl' | 'token' | 'allowInsecureCerts'>,
-): Promise<string> {
-  const { data } = await requestJson<{ token: string }>(ctx, '/user/token', {
+  refreshToken?: string,
+): Promise<void> {
+  await requestJson<unknown>(ctx, '/user/logout', {
     method: 'POST',
+    cookie: refreshToken ? `vikunja_refresh_token=${refreshToken}` : undefined,
   });
-  return data.token;
 }
 
-export function parseJwtExpMs(token: string): number | null {
+export function parseJwtClaims(token: string): { expMs: number | null; iatMs: number | null } {
   try {
     const parts = token.split('.');
-    if (parts.length !== 3) return null;
+    if (parts.length !== 3) return { expMs: null, iatMs: null };
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const json = atob(base64);
-    const payload = JSON.parse(json) as { exp?: number };
-    return typeof payload.exp === 'number' ? payload.exp * 1000 : null;
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const json = atob(padded);
+    const payload = JSON.parse(json) as { exp?: number; iat?: number };
+    return {
+      expMs: typeof payload.exp === 'number' ? payload.exp * 1000 : null,
+      iatMs: typeof payload.iat === 'number' ? payload.iat * 1000 : null,
+    };
   } catch {
-    return null;
+    return { expMs: null, iatMs: null };
   }
+}
+
+export function shouldRefreshJwt(token: string, nowMs = Date.now()): boolean {
+  const { expMs, iatMs } = parseJwtClaims(token);
+  if (!expMs) return false;
+  const ttlMs = iatMs && expMs > iatMs ? expMs - iatMs : 10 * 60 * 1000;
+  const marginMs = Math.min(2 * 60 * 1000, Math.max(15 * 1000, Math.floor(ttlMs * 0.2)));
+  return expMs - nowMs < marginMs;
 }
 
 async function fetchAllPaginated<T extends { id: number }>(

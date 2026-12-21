@@ -23,8 +23,8 @@ import {
   fetchAllProjects,
   fetchAllTasks,
   loginWithPassword,
-  parseJwtExpMs,
-  refreshJwtToken,
+  refreshSessionToken,
+  shouldRefreshJwt,
   syncTaskLabels,
   updateTask as apiUpdateTask,
 } from './vikunjaClient';
@@ -105,10 +105,10 @@ export function showSyncToast(msg: string, durationMs = 3200): void {
 let mutationQueuePromise: Promise<void> | null = null;
 let mutationRerunRequested = false;
 let activeSyncPromise: Promise<void> | null = null;
+let activeAuthPromise: Promise<AuthorizedContext | null> | null = null;
 const executedCreateMutationIds = new Set<string>();
 let initializedForWindow: string | null = null;
 let pollTimer: number | null = null;
-let jwtTimer: number | null = null;
 let wakeTimer: number | null = null;
 let activePollIntervalSec = 60;
 let tempIdCounter = 0;
@@ -153,73 +153,112 @@ export async function updateSyncIntervalSec(sec: number): Promise<void> {
   }
 }
 
-async function getAuthorizedContext(): Promise<{
+interface AuthorizedContext {
   ctx: ClientContext;
   creds: VikunjaCredentialsPayload;
-} | null> {
-  const creds = await invoke<VikunjaCredentialsPayload>('load_vikunja_credentials');
-  useSyncStore.getState().setAuthMeta(creds.meta);
-  if (!creds.meta.loggedIn || !creds.meta.serverUrl || !creds.secret.token) {
-    return null;
+}
+
+async function getAuthorizedContext(forceRefresh = false): Promise<AuthorizedContext | null> {
+  if (activeAuthPromise) {
+    return activeAuthPromise;
   }
 
-  let token = creds.secret.token;
-  if (creds.meta.authMode === 'password') {
-    const expMs = parseJwtExpMs(token);
-    if (expMs && expMs - Date.now() < 24 * 3600 * 1000) {
+  activeAuthPromise = (async () => {
+    const creds = await invoke<VikunjaCredentialsPayload>('load_vikunja_credentials');
+    useSyncStore.getState().setAuthMeta(creds.meta);
+    if (!creds.meta.loggedIn || !creds.meta.serverUrl || !creds.secret.token) {
+      return null;
+    }
+
+    let token = creds.secret.token;
+    let refreshToken = creds.secret.refreshToken || '';
+    let latestCreds = creds;
+
+    if (creds.meta.authMode === 'password' && (forceRefresh || shouldRefreshJwt(token))) {
       try {
-        const refreshed = await refreshJwtToken({
-          serverUrl: creds.meta.serverUrl,
-          token,
-          allowInsecureCerts: creds.meta.allowInsecureCerts,
-        });
-        token = refreshed;
-        await invoke('save_vikunja_credentials', {
-          payload: {
-            meta: creds.meta,
-            secret: { ...creds.secret, token: refreshed },
+        const refreshed = await refreshSessionToken(
+          {
+            serverUrl: creds.meta.serverUrl,
+            allowInsecureCerts: creds.meta.allowInsecureCerts,
           },
+          refreshToken || undefined,
+        );
+        token = refreshed.token;
+        refreshToken = refreshed.refreshToken || refreshToken;
+        latestCreds = {
+          meta: creds.meta,
+          secret: { ...creds.secret, token, refreshToken },
+        };
+        await invoke('save_vikunja_credentials', {
+          payload: latestCreds,
+          silent: true,
         });
-      } catch {
-        if (creds.meta.username && creds.secret.password) {
-          try {
-            const relogin = await loginWithPassword(
-              creds.meta.serverUrl,
-              creds.meta.allowInsecureCerts,
-              creds.meta.username,
-              creds.secret.password,
-            );
-            token = relogin.token;
-            await invoke('save_vikunja_credentials', {
-              payload: {
+      } catch (err) {
+        const isAuthRejected =
+          err instanceof VikunjaApiError &&
+          (err.status === 400 || err.status === 401 || err.status === 403);
+        if (isAuthRejected) {
+          // 再次读取凭据管理器，避免其他窗口刚完成轮换后重复重登
+          const freshCreds = await invoke<VikunjaCredentialsPayload>('load_vikunja_credentials');
+          const freshRefresh = freshCreds.secret.refreshToken || '';
+          const rotatedByOther =
+            Boolean(freshCreds.secret.token) &&
+            (freshCreds.secret.token !== creds.secret.token || freshRefresh !== refreshToken) &&
+            !shouldRefreshJwt(freshCreds.secret.token);
+          if (rotatedByOther) {
+            token = freshCreds.secret.token;
+            refreshToken = freshRefresh;
+            latestCreds = freshCreds;
+          } else if (creds.meta.username && creds.secret.password) {
+            try {
+              const relogin = await loginWithPassword(
+                creds.meta.serverUrl,
+                creds.meta.allowInsecureCerts,
+                creds.meta.username,
+                creds.secret.password,
+              );
+              token = relogin.token;
+              refreshToken = relogin.refreshToken;
+              latestCreds = {
                 meta: creds.meta,
-                secret: { ...creds.secret, token: relogin.token },
-              },
-            });
-          } catch {
-            // 保留原 token 继续尝试
+                secret: { ...creds.secret, token, refreshToken },
+              };
+              await invoke('save_vikunja_credentials', {
+                payload: latestCreds,
+                silent: true,
+              });
+            } catch {
+              // 保留原 token 继续尝试
+            }
           }
         }
+        // 网络抖动或 5xx 时不重登，避免在服务端泄漏新会话
       }
     }
-  }
 
-  return {
-    ctx: {
-      serverUrl: creds.meta.serverUrl,
-      token,
-      allowInsecureCerts: creds.meta.allowInsecureCerts,
-      tasksEndpointMode: creds.meta.tasksEndpointMode || 'auto',
-    },
-    creds,
-  };
+    return {
+      ctx: {
+        serverUrl: latestCreds.meta.serverUrl,
+        token,
+        allowInsecureCerts: latestCreds.meta.allowInsecureCerts,
+        tasksEndpointMode: latestCreds.meta.tasksEndpointMode || 'auto',
+      },
+      creds: latestCreds,
+    };
+  })().finally(() => {
+    activeAuthPromise = null;
+  });
+
+  return activeAuthPromise;
 }
 
 function isRepeatingTask(task: VikunjaTask): boolean {
   return (task.repeat_after ?? 0) > 0 || task.repeat_mode === 1;
 }
 
-export async function processPendingMutations(): Promise<void> {
+export async function processPendingMutations(
+  existingAuth?: AuthorizedContext,
+): Promise<void> {
   if (mutationQueuePromise) {
     mutationRerunRequested = true;
     await mutationQueuePromise;
@@ -228,10 +267,10 @@ export async function processPendingMutations(): Promise<void> {
 
   mutationQueuePromise = (async () => {
     try {
+      const retriedAuthIds = new Set<string>();
+      let cachedAuth: AuthorizedContext | null = existingAuth ?? null;
       do {
         mutationRerunRequested = false;
-        const auth = await getAuthorizedContext();
-        if (!auth) return;
 
         while (true) {
           const currentSnap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
@@ -246,6 +285,11 @@ export async function processPendingMutations(): Promise<void> {
             break;
           }
 
+          if (!cachedAuth) {
+            cachedAuth = await getAuthorizedContext();
+            if (!cachedAuth) return;
+          }
+
           if (!currentSnap.isSyncing) {
             const updated = await invoke<VikunjaSnapshot>('set_vikunja_sync_status', {
               isSyncing: true,
@@ -255,6 +299,7 @@ export async function processPendingMutations(): Promise<void> {
           }
 
           const m = currentSnap.pendingMutations[0];
+          const auth = cachedAuth;
           try {
             let createdRealTask: VikunjaTask | null = null;
             let updatedServerTask: VikunjaTask | null = null;
@@ -350,6 +395,19 @@ export async function processPendingMutations(): Promise<void> {
             }
             if (
               err instanceof VikunjaApiError &&
+              err.status === 401 &&
+              auth.creds.meta.authMode === 'password' &&
+              !retriedAuthIds.has(m.mutationId)
+            ) {
+              retriedAuthIds.add(m.mutationId);
+              const refreshedAuth = await getAuthorizedContext(true);
+              if (refreshedAuth) {
+                cachedAuth = refreshedAuth;
+                continue;
+              }
+            }
+            if (
+              err instanceof VikunjaApiError &&
               err.status >= 400 &&
               err.status < 500 &&
               err.status !== 408 &&
@@ -385,13 +443,22 @@ export async function processPendingMutations(): Promise<void> {
   await mutationQueuePromise;
 }
 
+async function fetchSnapshotData(ctx: ClientContext) {
+  const [projects, labels, taskResult] = await Promise.all([
+    fetchAllProjects(ctx),
+    fetchAllLabels(ctx),
+    fetchAllTasks(ctx),
+  ]);
+  return { projects, labels, taskResult };
+}
+
 export async function syncNow(forceFetch = true): Promise<void> {
   if (activeSyncPromise) {
     return activeSyncPromise;
   }
 
   activeSyncPromise = (async () => {
-    const auth = await getAuthorizedContext();
+    let auth = await getAuthorizedContext();
     if (!auth) return;
 
     const statusSnap = await invoke<VikunjaSnapshot>('set_vikunja_sync_status', {
@@ -401,14 +468,28 @@ export async function syncNow(forceFetch = true): Promise<void> {
     useSyncStore.getState().setSnapshot(statusSnap);
 
     try {
-      await processPendingMutations();
+      await processPendingMutations(auth);
       if (!forceFetch) return;
 
-      const [projects, labels, taskResult] = await Promise.all([
-        fetchAllProjects(auth.ctx),
-        fetchAllLabels(auth.ctx),
-        fetchAllTasks(auth.ctx),
-      ]);
+      let fetched: Awaited<ReturnType<typeof fetchSnapshotData>>;
+      try {
+        fetched = await fetchSnapshotData(auth.ctx);
+      } catch (err) {
+        if (
+          err instanceof VikunjaApiError &&
+          err.status === 401 &&
+          auth.creds.meta.authMode === 'password'
+        ) {
+          const refreshedAuth = await getAuthorizedContext(true);
+          if (!refreshedAuth) throw err;
+          auth = refreshedAuth;
+          fetched = await fetchSnapshotData(auth.ctx);
+        } else {
+          throw err;
+        }
+      }
+
+      const { projects, labels, taskResult } = fetched;
 
       if (taskResult.resolvedMode !== auth.creds.meta.tasksEndpointMode) {
         await invoke('save_vikunja_credentials', {
@@ -416,6 +497,7 @@ export async function syncNow(forceFetch = true): Promise<void> {
             meta: { ...auth.creds.meta, tasksEndpointMode: taskResult.resolvedMode },
             secret: auth.creds.secret,
           },
+          silent: true,
         });
       }
 
@@ -611,12 +693,6 @@ export async function initSyncBridge(windowLabel: string): Promise<() => void> {
     }
   }, 15_000);
 
-  jwtTimer = window.setInterval(() => {
-    if (useSyncStore.getState().isLeader && useSyncStore.getState().authMeta.loggedIn) {
-      getAuthorizedContext().catch(console.error);
-    }
-  }, 12 * 3600 * 1000);
-
   return () => {
     unlistenSnap();
     unlistenAuth();
@@ -626,7 +702,6 @@ export async function initSyncBridge(windowLabel: string): Promise<() => void> {
     window.removeEventListener('online', handleOnline);
     if (pollTimer) window.clearInterval(pollTimer);
     if (wakeTimer) window.clearInterval(wakeTimer);
-    if (jwtTimer) window.clearInterval(jwtTimer);
     initializedForWindow = null;
   };
 }

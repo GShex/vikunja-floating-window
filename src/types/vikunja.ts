@@ -80,6 +80,7 @@ export interface VikunjaAuthMeta {
 export interface VikunjaSecretBundle {
   token: string;
   password: string;
+  refreshToken?: string;
 }
 
 export interface VikunjaCredentialsPayload {

@@ -10,6 +10,7 @@ import {
 import {
   VikunjaApiError,
   loginWithPassword,
+  logoutSession,
   normalizeServerUrl,
   verifyApiToken,
 } from '../../services/vikunjaClient';
@@ -64,6 +65,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
 
     setLoading(true);
     try {
+      const existingCreds = await invoke<VikunjaCredentialsPayload>(
+        'load_vikunja_credentials',
+      ).catch(() => null);
+      const cleanupPreviousSession = async () => {
+        if (
+          existingCreds?.meta.loggedIn &&
+          existingCreds.meta.authMode === 'password' &&
+          existingCreds.meta.serverUrl
+        ) {
+          await logoutSession(
+            {
+              serverUrl: existingCreds.meta.serverUrl,
+              token: existingCreds.secret.token,
+              allowInsecureCerts: existingCreds.meta.allowInsecureCerts,
+            },
+            existingCreds.secret.refreshToken || undefined,
+          ).catch(() => {});
+        }
+      };
+
       if (authMode === 'token') {
         if (!apiToken.trim()) {
           throw new Error('请输入 Personal API Token');
@@ -73,6 +94,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
           token: apiToken.trim(),
           allowInsecureCerts,
         });
+        await cleanupPreviousSession();
         const nextMeta: VikunjaAuthMeta = {
           serverUrl: normalizedUrl,
           authMode: 'token',
@@ -86,7 +108,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
         await invoke('save_vikunja_credentials', {
           payload: {
             meta: nextMeta,
-            secret: { token: apiToken.trim(), password: '' },
+            secret: { token: apiToken.trim(), password: '', refreshToken: '' },
           },
         });
         setMeta(nextMeta);
@@ -102,6 +124,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
           password,
           needTotp ? totpCode : undefined,
         );
+        await cleanupPreviousSession();
         const nextMeta: VikunjaAuthMeta = {
           serverUrl: normalizedUrl,
           authMode: 'password',
@@ -115,7 +138,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
         await invoke('save_vikunja_credentials', {
           payload: {
             meta: nextMeta,
-            secret: { token: result.token, password },
+            secret: { token: result.token, password, refreshToken: result.refreshToken },
           },
         });
         setMeta(nextMeta);
@@ -142,6 +165,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
   };
 
   const handleLogout = async () => {
+    const existingCreds = await invoke<VikunjaCredentialsPayload>(
+      'load_vikunja_credentials',
+    ).catch(() => null);
+    if (
+      existingCreds?.meta.loggedIn &&
+      existingCreds.meta.authMode === 'password' &&
+      existingCreds.meta.serverUrl
+    ) {
+      await logoutSession(
+        {
+          serverUrl: existingCreds.meta.serverUrl,
+          token: existingCreds.secret.token,
+          allowInsecureCerts: existingCreds.meta.allowInsecureCerts,
+        },
+        existingCreds.secret.refreshToken || undefined,
+      ).catch(() => {});
+    }
     await invoke('clear_vikunja_credentials');
     setMeta(null);
     setApiToken('');

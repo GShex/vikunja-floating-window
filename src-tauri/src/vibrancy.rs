@@ -1076,13 +1076,18 @@ mod win_blur {
         if key == 0 {
             return;
         }
+        let clamped = blur_intensity.min(100);
         with_runtime(|rt| {
             if let Some(surface) = rt.surfaces.get_mut(&key) {
-                if surface.last_clip_w <= 0.0 || surface.last_clip_h <= 0.0 {
+                let bounds_missing = surface.last_clip_w <= 0.0 || surface.last_clip_h <= 0.0;
+                if !bounds_missing && surface.blur_intensity == clamped {
+                    return;
+                }
+                if bounds_missing {
                     sync_surface_bounds(surface, hwnd);
                 }
-                update_surface_blur(surface, blur_intensity);
-            } else if let Ok(surface) = rt.create_surface(hwnd, blur_intensity) {
+                update_surface_blur(surface, clamped);
+            } else if let Ok(surface) = rt.create_surface(hwnd, clamped) {
                 rt.surfaces.insert(key, surface);
             }
         });

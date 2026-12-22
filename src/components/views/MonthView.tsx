@@ -38,6 +38,7 @@ interface MonthViewProps {
   taskBarHeight?: number | null;
   taskBarHeightAuto?: boolean;
   showChineseCalendar: boolean;
+  showCommonFestivals?: boolean;
   showWeather: boolean;
   onSelectDate: (dateKey: string) => void;
   onCreateAtDate: (dateKey: string, anchorEl: HTMLElement) => void;
@@ -134,7 +135,7 @@ const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
         onClick(e.currentTarget);
       }}
       onDoubleClick={(e) => e.stopPropagation()}
-      className="widget-task-text group relative flex shrink-0 cursor-pointer items-center gap-1 rounded-[2px] px-1.5 leading-none transition hover:brightness-105"
+      className="widget-task-text group relative flex shrink-0 cursor-pointer items-center gap-1 rounded-[2px] px-1.5 leading-none transition-[filter] hover:brightness-105"
       title={task.title}
     >
       {/* 头部左边缘拖动手柄 */}
@@ -166,7 +167,7 @@ const DraggableSingleChip: React.FC<DraggableTaskChipProps> = ({
           onToggleDone();
         }}
         onDoubleClick={(e) => e.stopPropagation()}
-        className={`relative z-30 flex h-2.5 w-2.5 shrink-0 items-center justify-center rounded-[2px] border border-current/45 transition ${
+        className={`relative z-30 flex h-2.5 w-2.5 shrink-0 items-center justify-center rounded-[2px] border border-current/45 transition-opacity ${
           task.done ? 'bg-current/20' : 'opacity-70 group-hover:opacity-100'
         }`}
       >
@@ -300,7 +301,7 @@ const DraggableSpanBar: React.FC<DraggableSpanBarProps> = ({
           onToggleDone();
         }}
         onDoubleClick={(e) => e.stopPropagation()}
-        className={`relative z-30 flex h-2.5 w-2.5 shrink-0 items-center justify-center rounded-[2px] border border-current/45 transition ${
+        className={`relative z-30 flex h-2.5 w-2.5 shrink-0 items-center justify-center rounded-[2px] border border-current/45 transition-opacity ${
           seg.task.done ? 'bg-current/20' : 'opacity-70 group-hover:opacity-100'
         }`}
       >
@@ -336,6 +337,7 @@ interface DroppableDayCellProps {
   cell: CalendarDayCell;
   isSelected: boolean;
   showChineseCalendar: boolean;
+  showCommonFestivals: boolean;
   dayForecast?: DayWeatherForecast;
   visibleSpanTracks: number;
   visibleTasks: VikunjaTask[];
@@ -370,6 +372,7 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
   cell,
   isSelected,
   showChineseCalendar,
+  showCommonFestivals,
   dayForecast,
   visibleSpanTracks,
   visibleTasks,
@@ -399,8 +402,8 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
 
   const holidayVersion = useHolidayStore((s) => s.holidayVersion);
   const cnInfo = useMemo(
-    () => (showChineseCalendar ? getChineseCalendarInfo(cell.date) : null),
-    [cell.date, showChineseCalendar, holidayVersion],
+    () => (showChineseCalendar ? getChineseCalendarInfo(cell.date, showCommonFestivals) : null),
+    [cell.date, showChineseCalendar, showCommonFestivals, holidayVersion],
   );
 
   const lunarFontSize = Math.max(8.5, dateFontSize - 1);
@@ -462,8 +465,9 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
           {cnInfo && (
             <span
               style={{ fontSize: `${lunarFontSize}px` }}
+              title={cnInfo.lunarTitle || undefined}
               className={`truncate ${
-                cnInfo.isJieQi
+                cnInfo.isHighlighted
                   ? 'font-medium accent-text'
                   : cnInfo.isFirstDayOfMonth
                     ? 'underline decoration-white/40 underline-offset-2'
@@ -541,7 +545,13 @@ const DroppableDayCell: React.FC<DroppableDayCellProps> = ({
             dragId={`single-${task.id}`}
             dateKey={cell.dateKey}
             task={task}
-            color={resolveTaskColor(task, projects, defaultTaskColor, projectColors)}
+            color={resolveTaskColor(
+              task,
+              projects,
+              defaultTaskColor,
+              projectColors,
+              theme.taskColorMode || 'project',
+            )}
             theme={theme}
             taskFontSize={taskFontSize}
             barHeight={barHeight}
@@ -567,6 +577,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
   taskBarHeight,
   taskBarHeightAuto = true,
   showChineseCalendar,
+  showCommonFestivals = false,
   showWeather,
   onSelectDate,
   onCreateAtDate,
@@ -588,6 +599,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
   const weather = useWeatherStore((s) => s.weather);
 
   const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
+  const taskColorMode = theme.taskColorMode || 'project';
   const weekdayHeaders =
     weekStartDay === 'sunday' ? WEEKDAY_HEADERS_SUNDAY : WEEKDAY_HEADERS_MONDAY;
   const layout = useMemo(
@@ -599,8 +611,9 @@ export const MonthView: React.FC<MonthViewProps> = ({
         defaultTaskColor,
         projectColors,
         weekStartDay,
+        taskColorMode,
       ),
-    [anchorMonth, tasks, projects, defaultTaskColor, projectColors, weekStartDay],
+    [anchorMonth, tasks, projects, defaultTaskColor, projectColors, weekStartDay, taskColorMode],
   );
 
   const gridStartDay = useMemo(
@@ -716,7 +729,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
       originRow,
       originTopPx,
       originHeightPx,
-      color: resolveTaskColor(task, projects, defaultTaskColor, projectColors),
+      color: resolveTaskColor(task, projects, defaultTaskColor, projectColors, taskColorMode),
     };
 
     const initialPtr = pointerToGridPos(clientX, clientY);
@@ -949,6 +962,7 @@ export const MonthView: React.FC<MonthViewProps> = ({
                     cell={cell}
                     isSelected={cell.dateKey === selectedDateKey}
                     showChineseCalendar={showChineseCalendar}
+                    showCommonFestivals={showCommonFestivals}
                     dayForecast={showWeather ? weather?.forecasts?.[cell.dateKey] : undefined}
                     visibleSpanTracks={dayVis.visibleSpanTracks}
                     visibleTasks={dayVis.visibleTasks}

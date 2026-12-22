@@ -272,6 +272,26 @@ export async function fetchAllProjects(ctx: ClientContext): Promise<VikunjaProje
   return fetchAllPaginated<VikunjaProject>(ctx, '/projects', 200);
 }
 
+export async function updateProjectHexColor(
+  ctx: ClientContext,
+  projectId: number,
+  hexColor: string,
+): Promise<VikunjaProject> {
+  const { data: current } = await requestJson<Record<string, unknown>>(
+    ctx,
+    `/projects/${projectId}`,
+  );
+  const cleanHex = hexColor.trim().replace(/^#/, '');
+  const { data } = await requestJson<VikunjaProject>(ctx, `/projects/${projectId}`, {
+    method: 'POST',
+    body: {
+      ...current,
+      hex_color: cleanHex,
+    },
+  });
+  return data;
+}
+
 export async function fetchAllLabels(ctx: ClientContext): Promise<VikunjaLabel[]> {
   return fetchAllPaginated<VikunjaLabel>(ctx, '/labels', 200);
 }

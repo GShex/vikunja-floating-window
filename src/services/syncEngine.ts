@@ -27,6 +27,7 @@ import {
   refreshSessionToken,
   shouldRefreshJwt,
   syncTaskLabels,
+  updateProjectHexColor as apiUpdateProjectHexColor,
   updateTask as apiUpdateTask,
 } from './vikunjaClient';
 
@@ -617,6 +618,62 @@ export async function createNewVikunjaLabel(title: string): Promise<VikunjaLabel
   const nextSnap = await invoke<VikunjaSnapshot>('append_vikunja_label', { label: created });
   useSyncStore.getState().setSnapshot(nextSnap);
   return created;
+}
+
+export async function updateVikunjaProjectColor(
+  projectId: number,
+  hexColor: string,
+): Promise<VikunjaProject> {
+  let auth = await getAuthorizedContext();
+  if (!auth) {
+    throw new Error('尚未登录 Vikunja，无法双向同步项目配色');
+  }
+  const cleanHex = hexColor.trim().replace(/^#/, '');
+  const prevProject = useSyncStore
+    .getState()
+    .snapshot.projects.find((p) => p.id === projectId);
+
+  if (prevProject) {
+    const optSnap = await invoke<VikunjaSnapshot>('update_vikunja_project', {
+      project: { ...prevProject, hex_color: cleanHex },
+    });
+    useSyncStore.getState().setSnapshot(optSnap);
+  }
+
+  try {
+    let updated: VikunjaProject;
+    try {
+      updated = await apiUpdateProjectHexColor(auth.ctx, projectId, cleanHex);
+    } catch (err) {
+      if (
+        err instanceof VikunjaApiError &&
+        err.status === 401 &&
+        auth.creds.meta.authMode === 'password'
+      ) {
+        const refreshedAuth = await getAuthorizedContext(true);
+        if (!refreshedAuth) throw err;
+        auth = refreshedAuth;
+        updated = await apiUpdateProjectHexColor(auth.ctx, projectId, cleanHex);
+      } else {
+        throw err;
+      }
+    }
+    const committedSnap = await invoke<VikunjaSnapshot>('update_vikunja_project', {
+      project: updated,
+    });
+    useSyncStore.getState().setSnapshot(committedSnap);
+    return updated;
+  } catch (err) {
+    if (prevProject) {
+      const rollbackSnap = await invoke<VikunjaSnapshot>('update_vikunja_project', {
+        project: prevProject,
+      }).catch(() => null);
+      if (rollbackSnap) {
+        useSyncStore.getState().setSnapshot(rollbackSnap);
+      }
+    }
+    throw err;
+  }
 }
 
 async function refreshServerVersionOnStartup(): Promise<void> {

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Maximize2, SlidersHorizontal } from 'lucide-react';
 import { VikunjaProject } from '../../types/vikunja';
-import { WidgetInstanceConfig } from '../../types/widget';
+import { TaskColorMode, WidgetInstanceConfig } from '../../types/widget';
 import { pickDefaultProjectId } from '../../services/syncEngine';
 import { resolveProjectColor } from '../../utils/calendarGrid';
 
@@ -12,6 +12,7 @@ interface QuickAddBarProps {
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
   defaultTaskColor?: string;
+  taskColorMode?: TaskColorMode;
   widget: WidgetInstanceConfig | null;
   quickAddOpenDetails?: boolean;
   onQuickCreate: (title: string, projectId: number) => void;
@@ -23,6 +24,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
   projects,
   projectColors,
   defaultTaskColor,
+  taskColorMode = 'project',
   widget,
   quickAddOpenDetails = false,
   onQuickCreate,
@@ -40,7 +42,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
   );
   const defaultProject = projects.find((p) => p.id === defaultProjectId);
   const dotColor =
-    resolveProjectColor(defaultProject, projectColors, defaultTaskColor) ||
+    resolveProjectColor(defaultProject, projectColors, defaultTaskColor, taskColorMode) ||
     defaultTaskColor ||
     'var(--widget-accent)';
 

@@ -5,6 +5,7 @@ import {
   normalizeHexColor,
   parseVikunjaDate,
 } from '../types/vikunja';
+import { TaskColorMode } from '../types/widget';
 
 export interface CalendarDayCell {
   date: Date;
@@ -77,12 +78,15 @@ export function resolveProjectColor(
   project: VikunjaProject | undefined,
   projectColors?: Record<string, string>,
   fallback?: string,
+  taskColorMode: TaskColorMode = 'project',
 ): string | null {
   if (project) {
     const custom = normalizeHexColor(projectColors?.[String(project.id)]);
     if (custom) return custom;
-    const server = normalizeHexColor(project.hex_color);
-    if (server) return server;
+    if (taskColorMode !== 'unified') {
+      const server = normalizeHexColor(project.hex_color);
+      if (server) return server;
+    }
   }
   return normalizeHexColor(fallback);
 }
@@ -92,14 +96,17 @@ export function resolveTaskColor(
   projects: VikunjaProject[],
   fallbackAccent: string,
   projectColors?: Record<string, string>,
+  taskColorMode: TaskColorMode = 'project',
 ): string {
   const tColor = normalizeHexColor(task.hex_color);
   if (tColor) return tColor;
   const customProj = normalizeHexColor(projectColors?.[String(task.project_id)]);
   if (customProj) return customProj;
-  const proj = projects.find((p) => p.id === task.project_id);
-  const pColor = normalizeHexColor(proj?.hex_color);
-  if (pColor) return pColor;
+  if (taskColorMode !== 'unified') {
+    const proj = projects.find((p) => p.id === task.project_id);
+    const pColor = normalizeHexColor(proj?.hex_color);
+    if (pColor) return pColor;
+  }
   return normalizeHexColor(fallbackAccent) || '#F4C2D7';
 }
 
@@ -280,6 +287,7 @@ export function layoutMonthTasks(
   fallbackAccent: string,
   projectColors?: Record<string, string>,
   weekStartDay: 'monday' | 'sunday' = 'monday',
+  taskColorMode: TaskColorMode = 'project',
 ): MonthLayoutResult {
   const weeks = buildMonthGrid(anchorMonth, weekStartDay);
   const spanningByWeek = new Map<number, SpanningBarSegment[]>();
@@ -300,7 +308,7 @@ export function layoutMonthTasks(
         task,
         startDay: span.startDay,
         endDay: span.endDay,
-        color: resolveTaskColor(task, projects, fallbackAccent, projectColors),
+        color: resolveTaskColor(task, projects, fallbackAccent, projectColors, taskColorMode),
       });
     } else if (span.anchorDay) {
       const key = span.anchorDay.format('YYYY-MM-DD');

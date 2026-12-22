@@ -16,7 +16,7 @@ use snapshot_store::{
     append_vikunja_label, commit_vikunja_mutation, dispatch_vikunja_mutation,
     enqueue_vikunja_create, enqueue_vikunja_delete, enqueue_vikunja_update, get_vikunja_snapshot,
     merge_vikunja_server_snapshot, set_vikunja_snapshot, set_vikunja_sync_status,
-    SnapshotStoreState,
+    update_vikunja_project, SnapshotStoreState,
 };
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -35,7 +35,8 @@ use window_manager::{
     snooze_reminder_alert, start_widget_drag, start_widget_resize, toggle_all_widgets_visibility,
     toggle_filter_popover, unbind_widget_group, update_default_reminders,
     update_editor_preferences, update_general_config, update_global_theme,
-    update_notification_config, update_project_colors, update_weather_config, update_widget_config,
+    update_notification_config, update_project_colors, update_unified_project_colors,
+    update_weather_config, update_widget_config,
     ViewMode, WindowManagerState,
 };
 
@@ -221,6 +222,7 @@ pub fn run() {
             update_general_config,
             update_notification_config,
             update_project_colors,
+            update_unified_project_colors,
             get_active_reminders,
             dismiss_reminder_alert,
             clear_reminder_alerts,
@@ -258,6 +260,7 @@ pub fn run() {
             commit_vikunja_mutation,
             merge_vikunja_server_snapshot,
             append_vikunja_label,
+            update_vikunja_project,
             dispatch_vikunja_mutation,
             get_holiday_subscription,
             save_holiday_subscription,

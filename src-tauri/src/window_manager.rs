@@ -91,6 +91,8 @@ pub struct WidgetThemeConfig {
     pub task_font_size: u8,
     #[serde(default = "default_task_color")]
     pub default_task_color: String,
+    #[serde(default = "default_task_color_mode")]
+    pub task_color_mode: String,
     #[serde(default = "default_rest_badge_color")]
     pub rest_badge_color: String,
     #[serde(default = "default_work_badge_color")]
@@ -125,6 +127,10 @@ fn default_task_color() -> String {
     "#F4C2D7".to_string()
 }
 
+fn default_task_color_mode() -> String {
+    "project".to_string()
+}
+
 fn default_rest_badge_color() -> String {
     "#F8FAFC".to_string()
 }
@@ -148,6 +154,7 @@ impl Default for WidgetThemeConfig {
             date_font_size: default_date_font_size(),
             task_font_size: default_task_font_size(),
             default_task_color: default_task_color(),
+            task_color_mode: default_task_color_mode(),
             rest_badge_color: default_rest_badge_color(),
             work_badge_color: default_work_badge_color(),
             task_text_opacity: default_task_text_opacity(),
@@ -185,6 +192,8 @@ pub struct WidgetThemeOverride {
     pub task_font_size: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_task_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_color_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest_badge_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,6 +256,10 @@ pub struct WidgetInstanceConfig {
     pub task_bar_height: Option<u8>,
     #[serde(default = "default_visible")]
     pub task_bar_height_auto: bool,
+    #[serde(default)]
+    pub custom_project_colors: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub custom_unified_project_colors: Option<HashMap<String, String>>,
 }
 
 fn default_visible() -> bool {
@@ -329,6 +342,10 @@ fn default_create_trigger_mode() -> String {
 
 fn default_week_start_day() -> String {
     "monday".to_string()
+}
+
+fn default_project_color_sync_mode() -> String {
+    "one_way".to_string()
 }
 
 fn default_delivery_mode() -> String {
@@ -462,6 +479,10 @@ pub struct GeneralConfig {
     pub week_start_day: String,
     #[serde(default = "default_week_start_day")]
     pub month_week_start_day: String,
+    #[serde(default = "default_project_color_sync_mode")]
+    pub project_color_sync_mode: String,
+    #[serde(default)]
+    pub show_common_festivals: bool,
     #[serde(default = "default_visible")]
     pub auto_check_updates: bool,
 }
@@ -484,6 +505,8 @@ impl Default for GeneralConfig {
             quick_add_open_details: false,
             week_start_day: default_week_start_day(),
             month_week_start_day: default_week_start_day(),
+            project_color_sync_mode: default_project_color_sync_mode(),
+            show_common_festivals: false,
             auto_check_updates: true,
         }
     }
@@ -542,6 +565,8 @@ pub struct PersistedLayoutState {
     pub notification_config: NotificationConfig,
     #[serde(default)]
     pub project_colors: HashMap<String, String>,
+    #[serde(default)]
+    pub unified_project_colors: HashMap<String, String>,
 }
 
 impl Default for PersistedLayoutState {
@@ -570,6 +595,8 @@ impl Default for PersistedLayoutState {
                 snap_group_id: None,
                 task_bar_height: None,
                 task_bar_height_auto: true,
+                custom_project_colors: None,
+                custom_unified_project_colors: None,
             }],
             custom_presets: Vec::new(),
             default_reminder_offsets: Vec::new(),
@@ -580,6 +607,7 @@ impl Default for PersistedLayoutState {
             general_config: GeneralConfig::default(),
             notification_config: NotificationConfig::default(),
             project_colors: HashMap::new(),
+            unified_project_colors: HashMap::new(),
         }
     }
 }
@@ -752,6 +780,13 @@ impl WindowManagerState {
                     }
                     if let Some(ref dtc) = ov.default_task_color {
                         theme.default_task_color = dtc.clone();
+                    }
+                    if let Some(ref tcm) = ov.task_color_mode {
+                        theme.task_color_mode = if tcm == "unified" {
+                            "unified".to_string()
+                        } else {
+                            "project".to_string()
+                        };
                     }
                     if let Some(ref rbc) = ov.rest_badge_color {
                         theme.rest_badge_color = rbc.clone();
@@ -1075,6 +1110,8 @@ pub fn create_new_widget(app: &AppHandle, view_mode: ViewMode) -> Result<WidgetI
             snap_group_id: None,
             task_bar_height: None,
             task_bar_height_auto: true,
+            custom_project_colors: None,
+            custom_unified_project_colors: None,
         };
         guard.widgets.push(cfg.clone());
         cfg
@@ -1277,33 +1314,87 @@ pub fn get_sync_leader(app: AppHandle) -> Option<String> {
     ensure_sync_leader(&app)
 }
 
-#[tauri::command]
-pub fn preview_global_theme(app: AppHandle, theme: WidgetThemeConfig) -> Result<(), String> {
+fn effective_accent_and_blur(
+    global: &WidgetThemeConfig,
+    widget: &WidgetInstanceConfig,
+) -> (String, u8) {
+    let mut accent = global.accent_color.clone();
+    let mut blur = global.blur_intensity;
+    if !widget.use_global_theme {
+        if let Some(ov) = &widget.custom_theme {
+            if let Some(ref ac) = ov.accent_color {
+                accent = ac.clone();
+            }
+            if let Some(bi) = ov.blur_intensity {
+                blur = bi;
+            }
+        }
+    }
+    (accent, blur)
+}
+
+fn apply_global_theme_internal(
+    app: &AppHandle,
+    theme: WidgetThemeConfig,
+    persist: bool,
+) -> Result<(), String> {
     let state = app.state::<WindowManagerState>();
-    {
+    let native_updates: Vec<(String, Option<String>, Option<u8>)> = {
         let mut guard = state
             .layout
             .lock()
             .map_err(|_| "Layout mutex poisoned".to_string())?;
+        let prev_by_id: HashMap<String, (String, u8)> = guard
+            .widgets
+            .iter()
+            .map(|w| (w.id.clone(), effective_accent_and_blur(&guard.global_theme, w)))
+            .collect();
         guard.global_theme = theme;
+        guard
+            .widgets
+            .iter()
+            .map(|w| {
+                let (next_accent, next_blur) = effective_accent_and_blur(&guard.global_theme, w);
+                let prev = prev_by_id.get(&w.id);
+                let accent_opt = if prev.map(|p| p.0 != next_accent).unwrap_or(true) {
+                    Some(next_accent)
+                } else {
+                    None
+                };
+                let blur_opt = if prev.map(|p| p.1 != next_blur).unwrap_or(true) {
+                    Some(next_blur)
+                } else {
+                    None
+                };
+                (w.id.clone(), accent_opt, blur_opt)
+            })
+            .collect()
+    };
+    if persist {
+        state.save_layout();
     }
-    apply_theme_to_all_or_target(&app, None);
+    for (id, accent_opt, blur_opt) in native_updates {
+        if let Some(ac) = accent_opt {
+            set_widget_accent_color(&id, &ac);
+        }
+        if let Some(blur) = blur_opt {
+            if let Some(win) = app.get_webview_window(&id) {
+                let _ = crate::vibrancy::apply_blur_intensity(&win, blur);
+            }
+        }
+    }
+    broadcast_layout(app);
     Ok(())
 }
 
 #[tauri::command]
+pub fn preview_global_theme(app: AppHandle, theme: WidgetThemeConfig) -> Result<(), String> {
+    apply_global_theme_internal(&app, theme, false)
+}
+
+#[tauri::command]
 pub fn update_global_theme(app: AppHandle, theme: WidgetThemeConfig) -> Result<(), String> {
-    let state = app.state::<WindowManagerState>();
-    {
-        let mut guard = state
-            .layout
-            .lock()
-            .map_err(|_| "Layout mutex poisoned".to_string())?;
-        guard.global_theme = theme;
-    }
-    state.save_layout();
-    apply_theme_to_all_or_target(&app, None);
-    Ok(())
+    apply_global_theme_internal(&app, theme, true)
 }
 
 fn apply_widget_config_internal(
@@ -1312,21 +1403,38 @@ fn apply_widget_config_internal(
     persist: bool,
 ) -> Result<(), String> {
     let state = app.state::<WindowManagerState>();
+    let mut is_new = false;
     let mut prev_pinned = config.pinned_to_desktop;
     let mut prev_edge_hide = config.edge_hide_enabled;
+    let mut prev_view_mode = config.view_mode;
+    let mut prev_snap_group_id = config.snap_group_id.clone();
+    let mut prev_eff_accent = String::new();
+    let mut prev_eff_blur = 0u8;
+    let next_eff_accent;
+    let next_eff_blur;
     let mut synced_group_members: Vec<String> = Vec::new();
     {
         let mut guard = state
             .layout
             .lock()
             .map_err(|_| "Layout mutex poisoned".to_string())?;
+        let global_snapshot = guard.global_theme.clone();
         if let Some(existing) = guard.widgets.iter_mut().find(|w| w.id == config.id) {
             prev_pinned = existing.pinned_to_desktop;
             prev_edge_hide = existing.edge_hide_enabled;
+            prev_view_mode = existing.view_mode;
+            prev_snap_group_id = existing.snap_group_id.clone();
+            let (pa, pb) = effective_accent_and_blur(&global_snapshot, existing);
+            prev_eff_accent = pa;
+            prev_eff_blur = pb;
             *existing = config.clone();
         } else {
+            is_new = true;
             guard.widgets.push(config.clone());
         }
+        let (na, nb) = effective_accent_and_blur(&global_snapshot, &config);
+        next_eff_accent = na;
+        next_eff_blur = nb;
 
         // 若该浮窗处于磁吸绑定组中，贴边自动隐藏开关在组内同步生效
         if prev_edge_hide != config.edge_hide_enabled {
@@ -1344,7 +1452,10 @@ fn apply_widget_config_internal(
         state.save_layout();
     }
 
-    set_widget_snap_group(&config.id, config.snap_group_id.clone());
+    let snap_group_changed = is_new || prev_snap_group_id != config.snap_group_id;
+    if snap_group_changed {
+        set_widget_snap_group(&config.id, config.snap_group_id.clone());
+    }
 
     if !synced_group_members.is_empty() {
         for mid in &synced_group_members {
@@ -1358,33 +1469,44 @@ fn apply_widget_config_internal(
         } else if prev_edge_hide != config.edge_hide_enabled && synced_group_members.is_empty() {
             set_widget_edge_hide(app, &config.id, config.edge_hide_enabled);
         }
-        let (min_w, min_h) = min_size_for_mode(config.view_mode);
-        let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(min_w, min_h))));
-        set_widget_min_size(&config.id, min_w, min_h);
+        if is_new || prev_view_mode != config.view_mode {
+            let (min_w, min_h) = min_size_for_mode(config.view_mode);
+            let _ = win.set_min_size(Some(Size::Logical(LogicalSize::new(min_w, min_h))));
+            set_widget_min_size(&config.id, min_w, min_h);
 
-        let scale = win.scale_factor().unwrap_or(1.0);
-        if let Ok(sz) = win.inner_size() {
-            let logical = sz.to_logical::<f64>(scale);
-            if logical.width < min_w - 0.5 || logical.height < min_h - 0.5 {
-                let target_w = logical.width.max(min_w);
-                let target_h = logical.height.max(min_h);
-                let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
-                if let Ok(mut guard) = state.layout.lock() {
-                    if let Some(w) = guard.widgets.iter_mut().find(|w| w.id == config.id) {
-                        w.bounds.width = target_w;
-                        w.bounds.height = target_h;
+            let scale = win.scale_factor().unwrap_or(1.0);
+            if let Ok(sz) = win.inner_size() {
+                let logical = sz.to_logical::<f64>(scale);
+                if logical.width < min_w - 0.5 || logical.height < min_h - 0.5 {
+                    let target_w = logical.width.max(min_w);
+                    let target_h = logical.height.max(min_h);
+                    let _ = win.set_size(Size::Logical(LogicalSize::new(target_w, target_h)));
+                    if let Ok(mut guard) = state.layout.lock() {
+                        if let Some(w) = guard.widgets.iter_mut().find(|w| w.id == config.id) {
+                            w.bounds.width = target_w;
+                            w.bounds.height = target_h;
+                        }
                     }
-                }
-                if persist {
-                    state.save_layout();
+                    if persist {
+                        state.save_layout();
+                    }
                 }
             }
         }
 
-        let eff = state.effective_theme_for(&config.id);
-        set_widget_accent_color(&config.id, &eff.accent_color);
-        let _ = crate::vibrancy::apply_blur_intensity(&win, eff.blur_intensity);
-        evaluate_window_edge_dock(app, &config.id);
+        if is_new || prev_eff_accent != next_eff_accent {
+            set_widget_accent_color(&config.id, &next_eff_accent);
+        }
+        if is_new || prev_eff_blur != next_eff_blur {
+            let _ = crate::vibrancy::apply_blur_intensity(&win, next_eff_blur);
+        }
+        if is_new
+            || prev_pinned != config.pinned_to_desktop
+            || prev_edge_hide != config.edge_hide_enabled
+            || snap_group_changed
+        {
+            evaluate_window_edge_dock(app, &config.id);
+        }
     }
 
     broadcast_layout(app);
@@ -1664,6 +1786,12 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
         } else {
             "monday".to_string()
         },
+        project_color_sync_mode: if general_config.project_color_sync_mode == "two_way" {
+            "two_way".to_string()
+        } else {
+            "one_way".to_string()
+        },
+        show_common_festivals: general_config.show_common_festivals,
         auto_check_updates: general_config.auto_check_updates,
     };
     set_native_interaction_config(sanitized.to_native_interaction());
@@ -1697,6 +1825,24 @@ pub fn update_project_colors(
             .lock()
             .map_err(|_| "Layout mutex poisoned".to_string())?;
         guard.project_colors = project_colors;
+    }
+    state.save_layout();
+    broadcast_layout(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_unified_project_colors(
+    app: AppHandle,
+    unified_project_colors: HashMap<String, String>,
+) -> Result<(), String> {
+    let state = app.state::<WindowManagerState>();
+    {
+        let mut guard = state
+            .layout
+            .lock()
+            .map_err(|_| "Layout mutex poisoned".to_string())?;
+        guard.unified_project_colors = unified_project_colors;
     }
     state.save_layout();
     broadcast_layout(&app);
@@ -2623,17 +2769,18 @@ pub fn push_reminder_alerts(
     .title("待办提醒")
     .decorations(false)
     .transparent(true)
-    .background_color(tauri::window::Color(20, 24, 29, 255))
     .shadow(false)
     .skip_taskbar(true)
     .always_on_top(true)
     .resizable(false)
     .focused(false)
+    .visible(false)
     .position(pos_x, pos_y)
     .inner_size(pw, ph)
     .build()
     .map_err(|e| format!("Failed to create reminder popup window: {e}"))?;
 
+    configure_popover_window_on_main_thread(&win);
     let _ = app.emit("reminder:alerts-updated", &snapshot);
     let _ = win.show();
     Ok(())
@@ -2807,6 +2954,51 @@ mod tests {
 
         let json = serde_json::to_string(&explicit).unwrap();
         assert!(json.contains(r#""monthWeekStartDay":"sunday""#));
+    }
+
+    #[test]
+    fn project_color_modes_and_sync_default_and_roundtrip() {
+        use super::{PersistedLayoutState, WidgetThemeConfig, WidgetThemeOverride};
+
+        let legacy_gen: GeneralConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy_gen.project_color_sync_mode, "one_way");
+        assert!(!legacy_gen.show_common_festivals);
+
+        let explicit_gen: GeneralConfig =
+            serde_json::from_str(r#"{"projectColorSyncMode":"two_way","showCommonFestivals":true}"#)
+                .unwrap();
+        assert_eq!(explicit_gen.project_color_sync_mode, "two_way");
+        assert!(explicit_gen.show_common_festivals);
+        let gen_json = serde_json::to_string(&explicit_gen).unwrap();
+        assert!(gen_json.contains(r#""projectColorSyncMode":"two_way""#));
+        assert!(gen_json.contains(r#""showCommonFestivals":true"#));
+
+        let legacy_theme: WidgetThemeConfig = serde_json::from_str(
+            r##"{"tintColor":"#0d1410","tintOpacity":12,"textColor":"#FFFFFF","textShadow":true,"gridLineOpacity":16,"accentColor":"#F4C2D7","taskBarOpacity":78}"##,
+        )
+        .unwrap();
+        assert_eq!(legacy_theme.task_color_mode, "project");
+
+        let explicit_theme_json = serde_json::to_string(&WidgetThemeConfig {
+            task_color_mode: "unified".to_string(),
+            ..WidgetThemeConfig::default()
+        })
+        .unwrap();
+        assert!(explicit_theme_json.contains(r#""taskColorMode":"unified""#));
+
+        let ov: WidgetThemeOverride =
+            serde_json::from_str(r#"{"taskColorMode":"unified"}"#).unwrap();
+        assert_eq!(ov.task_color_mode.as_deref(), Some("unified"));
+
+        let layout = PersistedLayoutState::default();
+        assert!(layout.unified_project_colors.is_empty());
+        assert!(layout.widgets[0].custom_project_colors.is_none());
+        assert!(layout.widgets[0].custom_unified_project_colors.is_none());
+        let layout_json = serde_json::to_string(&layout).unwrap();
+        let roundtrip: PersistedLayoutState = serde_json::from_str(&layout_json).unwrap();
+        assert!(roundtrip.unified_project_colors.is_empty());
+        assert!(roundtrip.widgets[0].custom_project_colors.is_none());
+        assert!(roundtrip.widgets[0].custom_unified_project_colors.is_none());
     }
 
     #[test]

@@ -44,6 +44,7 @@ interface WeekViewProps {
   taskBarHeight?: number | null;
   taskBarHeightAuto?: boolean;
   showChineseCalendar: boolean;
+  showCommonFestivals?: boolean;
   showWeather: boolean;
   onSelectDate: (dateKey: string) => void;
   onCreateAtDate: (dateKey: string, el: HTMLElement) => void;
@@ -143,7 +144,7 @@ const DraggableWeekCard: React.FC<{
         fontSize: `${taskFontSize}px`,
         ...optical,
       }}
-      className="widget-task-text group relative flex shrink-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-[3px] px-1.5 transition hover:brightness-105"
+      className="widget-task-text group relative flex shrink-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-[3px] px-1.5 transition-[filter] hover:brightness-105"
       title={task.title}
     >
       <div
@@ -167,7 +168,7 @@ const DraggableWeekCard: React.FC<{
           onToggleDone();
         }}
         onDoubleClick={(e) => e.stopPropagation()}
-        className={`relative z-30 flex shrink-0 items-center justify-center rounded-full border border-current/55 transition ${
+        className={`relative z-30 flex shrink-0 items-center justify-center rounded-full border border-current/55 transition-opacity ${
           isCompactSingleLine ? 'h-3 w-3' : 'h-3.5 w-3.5'
         } ${task.done ? 'bg-current/25' : 'hover:bg-current/15'}`}
       >
@@ -353,7 +354,7 @@ const DraggableWeekSpanBar: React.FC<{
           onToggleDone();
         }}
         onDoubleClick={(e) => e.stopPropagation()}
-        className={`relative z-30 flex shrink-0 items-center justify-center rounded-full border border-current/55 transition ${
+        className={`relative z-30 flex shrink-0 items-center justify-center rounded-full border border-current/55 transition-opacity ${
           isCompactSingleLine ? 'h-3 w-3' : 'h-3.5 w-3.5'
         } ${seg.task.done ? 'bg-current/25' : 'hover:bg-current/15'}`}
       >
@@ -448,6 +449,7 @@ const DroppableWeekColumn: React.FC<{
   headerRow2Height: number;
   hasMetaRow: boolean;
   showChineseCalendar: boolean;
+  showCommonFestivals: boolean;
   dayForecast?: DayWeatherForecast;
   resizingTaskId: number | null;
   onSelect: () => void;
@@ -481,6 +483,7 @@ const DroppableWeekColumn: React.FC<{
   headerRow2Height,
   hasMetaRow,
   showChineseCalendar,
+  showCommonFestivals,
   dayForecast,
   resizingTaskId,
   onSelect,
@@ -499,8 +502,8 @@ const DroppableWeekColumn: React.FC<{
 
   const holidayVersion = useHolidayStore((s) => s.holidayVersion);
   const cnInfo = useMemo(
-    () => (showChineseCalendar ? getChineseCalendarInfo(day.toDate()) : null),
-    [day, showChineseCalendar, holidayVersion],
+    () => (showChineseCalendar ? getChineseCalendarInfo(day.toDate(), showCommonFestivals) : null),
+    [day, showChineseCalendar, showCommonFestivals, holidayVersion],
   );
 
   const borderColor = 'var(--widget-grid-border)';
@@ -586,8 +589,9 @@ const DroppableWeekColumn: React.FC<{
               {cnInfo && (
                 <span
                   style={{ fontSize: `${Math.max(8.5, dateFontSize - 1.5)}px` }}
+                  title={cnInfo.lunarTitle || undefined}
                   className={`truncate whitespace-nowrap ${
-                    cnInfo.isJieQi ? 'accent-text font-medium' : 'opacity-75'
+                    cnInfo.isHighlighted ? 'accent-text font-medium' : 'opacity-75'
                   }`}
                 >
                   {cnInfo.lunarText}
@@ -639,7 +643,13 @@ const DroppableWeekColumn: React.FC<{
             key={task.id}
             task={task}
             dateKey={dateKey}
-            color={resolveTaskColor(task, projects, defaultTaskColor, projectColors)}
+            color={resolveTaskColor(
+              task,
+              projects,
+              defaultTaskColor,
+              projectColors,
+              theme.taskColorMode || 'project',
+            )}
             theme={theme}
             taskFontSize={taskFontSize}
             barHeight={barHeight}
@@ -681,6 +691,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   taskBarHeight,
   taskBarHeightAuto = true,
   showChineseCalendar,
+  showCommonFestivals = false,
   showWeather,
   onSelectDate,
   onCreateAtDate,
@@ -806,7 +817,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
       fixedIdx,
       topPx,
       heightPx,
-      color: resolveTaskColor(task, projects, defaultTaskColor, projectColors),
+      color: resolveTaskColor(
+              task,
+              projects,
+              defaultTaskColor,
+              projectColors,
+              theme.taskColorMode || 'project',
+            ),
     };
 
     const ptr = clientXToWeekPos(clientX);
@@ -919,7 +936,13 @@ export const WeekView: React.FC<WeekViewProps> = ({
             spanCols,
             continuesLeft: span.startDay.isBefore(weekStart, 'day'),
             continuesRight: span.endDay.isAfter(weekEnd, 'day'),
-            color: resolveTaskColor(task, projects, defaultTaskColor, projectColors),
+            color: resolveTaskColor(
+              task,
+              projects,
+              defaultTaskColor,
+              projectColors,
+              theme.taskColorMode || 'project',
+            ),
           });
         }
       } else if (span.anchorDay) {
@@ -984,7 +1007,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
     }
 
     return { spanningSegments: segments, tasksByDay: byDay };
-  }, [tasks, weekDays, projects, projectColors, defaultTaskColor]);
+  }, [tasks, weekDays, projects, projectColors, defaultTaskColor, theme.taskColorMode]);
 
   const { visibleSpanSegs, visibleTasksByCol, visibleSpanTracksByCol } = useMemo(() => {
     const visSpans = spanningSegments.filter((seg) => seg.trackIndex < maxTracks);
@@ -1091,6 +1114,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
               headerRow2Height={headerRow2Height}
               hasMetaRow={hasMetaRow}
               showChineseCalendar={showChineseCalendar}
+              showCommonFestivals={showCommonFestivals}
               dayForecast={showWeather ? weather?.forecasts?.[dk] : undefined}
               resizingTaskId={resizeSession?.task.id ?? null}
               onSelect={() => onSelectDate(dk)}

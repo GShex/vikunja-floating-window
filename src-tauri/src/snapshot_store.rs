@@ -511,6 +511,30 @@ pub fn append_vikunja_label(app: AppHandle, label: Value) -> Result<VikunjaSnaps
 }
 
 #[tauri::command]
+pub fn update_vikunja_project(app: AppHandle, project: Value) -> Result<VikunjaSnapshot, String> {
+    let state = app.state::<SnapshotStoreState>();
+    let snap = {
+        let mut guard = state
+            .snapshot
+            .lock()
+            .map_err(|_| "Snapshot mutex poisoned".to_string())?;
+        if let Some(pid) = value_id(&project) {
+            if let Some(existing) = guard.projects.iter_mut().find(|p| value_id(p) == Some(pid)) {
+                *existing = project;
+            } else {
+                guard.projects.push(project);
+            }
+        } else {
+            guard.projects.push(project);
+        }
+        guard.clone()
+    };
+    state.save_snapshot_value(&snap);
+    let _ = app.emit("vikunja:snapshot-updated", &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
 pub fn dispatch_vikunja_mutation(app: AppHandle, mutation: Value) -> Result<(), String> {
     let _ = crate::window_manager::ensure_sync_leader(&app);
     let _ = app.emit("vikunja:execute-mutation", mutation);

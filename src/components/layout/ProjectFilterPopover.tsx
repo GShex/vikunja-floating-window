@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Check, FolderKanban, RotateCcw, X } from 'lucide-react';
 import { VikunjaProject, normalizeHexColor } from '../../types/vikunja';
-import { WidgetInstanceConfig } from '../../types/widget';
+import { ProjectColorSyncMode, TaskColorMode, WidgetInstanceConfig } from '../../types/widget';
 import { resolveProjectColor } from '../../utils/calendarGrid';
 
 const PROJECT_COLOR_SWATCHES = [
@@ -23,11 +23,14 @@ interface ProjectFilterPopoverProps {
   projects: VikunjaProject[];
   projectColors?: Record<string, string>;
   defaultTaskColor?: string;
+  taskColorMode?: TaskColorMode;
+  projectColorSyncMode?: ProjectColorSyncMode;
   widget: WidgetInstanceConfig;
   weatherGlobalEnabled?: boolean;
   quickAddOpenDetails?: boolean;
   taskFontSize?: number;
   onUpdateProjectColors?: (next: Record<string, string>) => void;
+  onUpdateServerProjectColor?: (projectId: number, hex: string) => Promise<unknown>;
   onToggleQuickAddOpenDetails?: (enabled: boolean) => void;
   onEnsureWeatherFetch?: () => void;
   onPreviewWidget?: (next: WidgetInstanceConfig) => void;
@@ -72,11 +75,14 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
   projects,
   projectColors = {},
   defaultTaskColor,
+  taskColorMode = 'project',
+  projectColorSyncMode = 'one_way',
   widget,
   weatherGlobalEnabled = true,
   quickAddOpenDetails = false,
   taskFontSize = 11,
   onUpdateProjectColors,
+  onUpdateServerProjectColor,
   onToggleQuickAddOpenDetails,
   onEnsureWeatherFetch,
   onPreviewWidget,
@@ -85,6 +91,10 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
 }) => {
   const tree = useMemo(() => buildProjectTree(projects), [projects]);
   const [editingColorProjectId, setEditingColorProjectId] = useState<number | null>(null);
+  const [pendingServerColors, setPendingServerColors] = useState<Record<number, string>>({});
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const serverColorTimersRef = useRef<Record<number, number>>({});
+  const isTwoWaySync = taskColorMode === 'project' && projectColorSyncMode === 'two_way';
   const externalBarHeight = widget.taskBarHeight ?? null;
   const [localBarHeight, setLocalBarHeight] = useState<number | null>(externalBarHeight);
   const pointerDownRef = useRef(false);
@@ -128,6 +138,10 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
+      for (const timer of Object.values(serverColorTimersRef.current)) {
+        window.clearTimeout(timer);
+      }
+      serverColorTimersRef.current = {};
     };
   }, []);
 
@@ -191,6 +205,40 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
     onUpdateProjectColors(next);
   };
 
+  const commitServerColor = async (projectId: number, hex: string) => {
+    const existingTimer = serverColorTimersRef.current[projectId];
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+      delete serverColorTimersRef.current[projectId];
+    }
+    if (!onUpdateServerProjectColor) return;
+    setSyncError(null);
+    try {
+      await onUpdateServerProjectColor(projectId, hex);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : '同步失败');
+    } finally {
+      setPendingServerColors((prev) => {
+        if (!(projectId in prev)) return prev;
+        const next = { ...prev };
+        delete next[projectId];
+        return next;
+      });
+    }
+  };
+
+  const scheduleServerColor = (projectId: number, hex: string) => {
+    setPendingServerColors((prev) => ({ ...prev, [projectId]: hex }));
+    const existingTimer = serverColorTimersRef.current[projectId];
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+    }
+    serverColorTimersRef.current[projectId] = window.setTimeout(() => {
+      delete serverColorTimersRef.current[projectId];
+      commitServerColor(projectId, hex).catch(() => {});
+    }, 350);
+  };
+
   return (
     <div
       className={
@@ -215,7 +263,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
           项目筛选与配色
         </span>
         <div className="flex items-center gap-1">
-          {customColorCount > 0 && onUpdateProjectColors && (
+          {!isTwoWaySync && customColorCount > 0 && onUpdateProjectColors && (
             <button
               type="button"
               onClick={() => {
@@ -223,7 +271,11 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                 setEditingColorProjectId(null);
               }}
               className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10 hover:text-white"
-              title="清除所有项目独立配色，恢复跟随默认横条色"
+              title={
+                taskColorMode === 'unified'
+                  ? '清除当前作用域项目独立配色，恢复跟随统一横条色'
+                  : '清除当前作用域本地项目覆盖色，恢复 Vikunja 原色或兜底色'
+              }
             >
               <RotateCcw className="h-2.5 w-2.5" />
               全部默认
@@ -238,6 +290,12 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
           </button>
         </div>
       </div>
+
+      {syncError && (
+        <div className="mb-1.5 shrink-0 rounded border border-rose-400/30 bg-rose-500/15 px-2 py-1 text-[10.5px] text-rose-200">
+          同步项目配色失败：{syncError}
+        </div>
+      )}
 
       {/* 全部项目快捷选项 */}
       <button
@@ -263,12 +321,22 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
               isAll ||
               (Array.isArray(widget.selectedProjectIds) &&
                 widget.selectedProjectIds.includes(project.id));
-            const customHex = normalizeHexColor(projectColors[String(project.id)]);
+            const customHex = isTwoWaySync
+              ? null
+              : normalizeHexColor(projectColors[String(project.id)]);
             const serverHex = normalizeHexColor(project.hex_color);
-            const displayColor =
-              resolveProjectColor(project, projectColors, defaultTaskColor) ||
-              defaultTaskColor ||
-              'var(--widget-accent)';
+            const effectiveServerHex =
+              pendingServerColors[project.id] !== undefined
+                ? normalizeHexColor(pendingServerColors[project.id])
+                : serverHex;
+            const displayColor = isTwoWaySync
+              ? effectiveServerHex ||
+                normalizeHexColor(defaultTaskColor) ||
+                defaultTaskColor ||
+                'var(--widget-accent)'
+              : resolveProjectColor(project, projectColors, defaultTaskColor, taskColorMode) ||
+                defaultTaskColor ||
+                'var(--widget-accent)';
             const isColorOpen = editingColorProjectId === project.id;
 
             return (
@@ -291,11 +359,19 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                           : 'border-white/25 hover:scale-110 hover:border-white/70'
                     }`}
                     title={
-                      customHex
-                        ? '已设独立配色（点击修改或恢复默认）'
-                        : serverHex
-                          ? 'Vikunja 项目原色（点击自定义覆盖）'
-                          : '跟随外观默认横条色（点击单独配色）'
+                      isTwoWaySync
+                        ? effectiveServerHex
+                          ? 'Vikunja 项目配色（双向同步：点击修改或清除配色）'
+                          : '未设配色，使用兜底色（双向同步：点击设置并同步回 Vikunja）'
+                        : taskColorMode === 'unified'
+                          ? customHex
+                            ? '已设独立配色（点击修改或恢复跟随统一色）'
+                            : '跟随统一横条色（点击单独配色）'
+                          : customHex
+                            ? '已设本地独立配色（点击修改或恢复默认）'
+                            : serverHex
+                              ? 'Vikunja 项目原色（点击仅在本地覆盖）'
+                              : '跟随未配色项目兜底色（点击单独配色）'
                     }
                   >
                     <span
@@ -311,7 +387,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate">{project.title}</span>
-                      {customHex && (
+                      {!isTwoWaySync && customHex && (
                         <span className="shrink-0 rounded bg-white/10 px-1 py-0.2 text-[9px] text-slate-300">
                           自定
                         </span>
@@ -333,13 +409,19 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                   <div className="mx-1.5 mb-1.5 mt-0.5 rounded-md border border-white/10 bg-black/30 p-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {PROJECT_COLOR_SWATCHES.map((hex) => {
-                        const active = customHex?.toLowerCase() === hex.toLowerCase();
+                        const active = isTwoWaySync
+                          ? effectiveServerHex?.toLowerCase() === hex.toLowerCase()
+                          : customHex?.toLowerCase() === hex.toLowerCase();
                         return (
                           <button
                             key={hex}
                             type="button"
                             onClick={() => {
-                              setProjectColor(project.id, hex);
+                              if (isTwoWaySync) {
+                                commitServerColor(project.id, hex).catch(() => {});
+                              } else {
+                                setProjectColor(project.id, hex);
+                              }
                               setEditingColorProjectId(null);
                             }}
                             style={{ backgroundColor: hex }}
@@ -358,16 +440,26 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                         <input
                           type="color"
                           value={
-                            customHex ||
-                            normalizeHexColor(project.hex_color) ||
-                            normalizeHexColor(defaultTaskColor) ||
-                            '#F4C2D7'
+                            isTwoWaySync
+                              ? effectiveServerHex || normalizeHexColor(defaultTaskColor) || '#F4C2D7'
+                              : taskColorMode === 'unified'
+                                ? customHex || normalizeHexColor(defaultTaskColor) || '#F4C2D7'
+                                : customHex ||
+                                  serverHex ||
+                                  normalizeHexColor(defaultTaskColor) ||
+                                  '#F4C2D7'
                           }
-                          onChange={(e) => setProjectColor(project.id, e.target.value)}
+                          onChange={(e) => {
+                            if (isTwoWaySync) {
+                              scheduleServerColor(project.id, e.target.value);
+                            } else {
+                              setProjectColor(project.id, e.target.value);
+                            }
+                          }}
                           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                         />
                       </label>
-                      {customHex && (
+                      {!isTwoWaySync && customHex && (
                         <button
                           type="button"
                           onClick={() => {
@@ -375,10 +467,28 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
                             setEditingColorProjectId(null);
                           }}
                           className="ml-auto flex items-center gap-0.5 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/20"
-                          title="恢复默认颜色"
+                          title={
+                            taskColorMode === 'unified'
+                              ? '恢复跟随统一横条色'
+                              : '清除本地覆盖，恢复 Vikunja 原色或兜底色'
+                          }
                         >
                           <RotateCcw className="h-2.5 w-2.5" />
                           跟随默认
+                        </button>
+                      )}
+                      {isTwoWaySync && Boolean(effectiveServerHex) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitServerColor(project.id, '').catch(() => {});
+                            setEditingColorProjectId(null);
+                          }}
+                          className="ml-auto flex items-center gap-0.5 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/20"
+                          title="清空 Vikunja 服务端项目配色，改用兜底色"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          清除配色
                         </button>
                       )}
                     </div>

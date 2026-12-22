@@ -14,7 +14,9 @@ import {
   ACCENT_SWATCHES,
   CustomThemePreset,
   DEFAULT_THEME,
+  ProjectColorSyncMode,
   THEME_PRESETS,
+  TaskColorMode,
   WidgetInstanceConfig,
   WidgetThemeConfig,
   formatThemePresetSummary,
@@ -29,7 +31,11 @@ interface AppearanceModalProps {
   widgets?: WidgetInstanceConfig[];
   customPresets?: CustomThemePreset[];
   projectColors?: Record<string, string>;
+  unifiedProjectColors?: Record<string, string>;
+  projectColorSyncMode?: ProjectColorSyncMode;
   onResetProjectColors?: () => void;
+  onResetUnifiedProjectColors?: () => void;
+  onGoToGeneralSettings?: () => void;
   onPreviewGlobalTheme: (theme: WidgetThemeConfig) => void;
   onUpdateGlobalTheme: (theme: WidgetThemeConfig) => void;
   onPreviewWidget?: (widget: WidgetInstanceConfig) => void;
@@ -44,15 +50,16 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   widgets = [],
   customPresets = [],
   projectColors = {},
+  unifiedProjectColors = {},
+  projectColorSyncMode = 'one_way',
   onResetProjectColors,
+  onResetUnifiedProjectColors,
+  onGoToGeneralSettings,
   onPreviewGlobalTheme,
   onUpdateGlobalTheme,
   onPreviewWidget,
   onUpdateWidget,
 }) => {
-  const customProjectColorCount = Object.values(projectColors).filter((v) =>
-    Boolean(normalizeHexColor(v)),
-  ).length;
   const [scope, setScope] = useState<'global' | string>('global');
   const lastSyncedKeyRef = useRef<string | null>(null);
 
@@ -111,6 +118,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
     externalTheme.dateFontSize,
     externalTheme.taskFontSize,
     externalTheme.defaultTaskColor,
+    externalTheme.taskColorMode,
     externalTheme.restBadgeColor,
     externalTheme.workBadgeColor,
     externalTheme.taskTextOpacity,
@@ -337,7 +345,12 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               <button
                 key={preset.id}
                 type="button"
-                onClick={() => commitImmediate(preset.theme)}
+                onClick={() =>
+                  commitImmediate({
+                    ...preset.theme,
+                    taskColorMode: localTheme.taskColorMode || 'project',
+                  })
+                }
                 className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition ${
                   active
                     ? 'accent-soft-active'
@@ -532,127 +545,228 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
       </div>
 
       {/* 4. 待办横条样式 */}
-      <div className="space-y-2.5 rounded-lg border border-white/10 bg-white/5 p-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
-            <Palette className="h-3.5 w-3.5 accent-text" />
-            待办横条样式
-          </div>
-          <div className="flex items-center gap-2">
-            {customProjectColorCount > 0 && onResetProjectColors && (
-              <button
-                type="button"
-                onClick={onResetProjectColors}
-                className="text-[10px] text-amber-300/90 hover:text-amber-200"
-                title="清除各项目单独设置的颜色，统一跟随此处默认横条色"
-              >
-                清除项目独立色 ({customProjectColorCount})
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => commitImmediate({ defaultTaskColor: localTheme.accentColor })}
-              className="text-[10px] text-slate-400 hover:text-white"
-            >
-              跟随主题色
-            </button>
-          </div>
-        </div>
+      {(() => {
+        const activeTaskColorMode: TaskColorMode =
+          localTheme.taskColorMode === 'unified' ? 'unified' : 'project';
+        const isTwoWayProjectSync =
+          activeTaskColorMode === 'project' && projectColorSyncMode === 'two_way';
+        const scopedColorMap = isTwoWayProjectSync
+          ? {}
+          : activeTaskColorMode === 'unified'
+            ? isCustomForWidget && activeWidget
+              ? activeWidget.customUnifiedProjectColors || {}
+              : unifiedProjectColors
+            : isCustomForWidget && activeWidget
+              ? activeWidget.customProjectColors || {}
+              : projectColors;
+        const scopedCustomColorCount = Object.values(scopedColorMap).filter((v) =>
+          Boolean(normalizeHexColor(v)),
+        ).length;
+        const canResetScopedColors =
+          scopedCustomColorCount > 0 &&
+          !isTwoWayProjectSync &&
+          (isCustomForWidget && activeWidget
+            ? Boolean(onUpdateWidget)
+            : activeTaskColorMode === 'unified'
+              ? Boolean(onResetUnifiedProjectColors)
+              : Boolean(onResetProjectColors));
+        const handleResetScopedProjectColors = () => {
+          if (isCustomForWidget && activeWidget && onUpdateWidget) {
+            if (activeTaskColorMode === 'unified') {
+              onUpdateWidget({ ...activeWidget, customUnifiedProjectColors: {} });
+            } else {
+              onUpdateWidget({ ...activeWidget, customProjectColors: {} });
+            }
+          } else if (activeTaskColorMode === 'unified') {
+            onResetUnifiedProjectColors?.();
+          } else {
+            onResetProjectColors?.();
+          }
+        };
 
-        <div className="flex flex-wrap items-center gap-2">
-          {ACCENT_SWATCHES.map((sw) => {
-            const active =
-              (localTheme.defaultTaskColor || '').toLowerCase() === sw.hex.toLowerCase();
-            return (
-              <button
-                key={sw.hex}
-                type="button"
-                onClick={() => commitImmediate({ defaultTaskColor: sw.hex })}
-                title={sw.label}
-                style={{ backgroundColor: sw.hex }}
-                className={`h-4 w-4 rounded-full border transition ${
-                  active ? 'scale-110 border-white ring-2 ring-white/50' : 'border-white/30'
-                }`}
-              />
-            );
-          })}
-          <label className="ml-auto flex cursor-pointer items-center gap-1.5 rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[10.5px]">
-            <input
-              type="color"
-              value={localTheme.defaultTaskColor || DEFAULT_THEME.defaultTaskColor}
-              onChange={(e) => commitImmediate({ defaultTaskColor: e.target.value })}
-              className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
-            />
-            {localTheme.defaultTaskColor.toUpperCase()}
-          </label>
-        </div>
+        return (
+          <div className="space-y-2.5 rounded-lg border border-white/10 bg-white/5 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-slate-200">
+                <Palette className="h-3.5 w-3.5 accent-text" />
+                待办横条样式
+              </div>
+              <div className="grid grid-cols-2 gap-1 rounded-md bg-white/5 p-0.5">
+                <button
+                  type="button"
+                  title="按各项目配色显示待办横条，未配色项目使用下方兜底色"
+                  onClick={() => commitImmediate({ taskColorMode: 'project' })}
+                  className={`rounded border px-2 py-0.5 text-[10.5px] transition ${
+                    activeTaskColorMode === 'project'
+                      ? 'accent-soft-active font-medium'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  }`}
+                >
+                  使用项目配色
+                </button>
+                <button
+                  type="button"
+                  title="统一配色仅影响本地显示，不会修改服务端项目配色"
+                  onClick={() => commitImmediate({ taskColorMode: 'unified' })}
+                  className={`rounded border px-2 py-0.5 text-[10.5px] transition ${
+                    activeTaskColorMode === 'unified'
+                      ? 'accent-soft-active font-medium'
+                      : 'border-transparent text-slate-400 hover:text-white'
+                  }`}
+                >
+                  使用统一配色
+                </button>
+              </div>
+            </div>
 
-        <div>
-          <div className="mb-1 flex justify-between text-[11px]">
-            <span>横条背景不透明度</span>
-            <span className="font-mono text-slate-300">{localTheme.taskBarOpacity}%</span>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={localTheme.taskBarOpacity}
-            onPointerDown={handleSliderPointerDown}
-            onChange={(e) => handleSliderInput({ taskBarOpacity: Number(e.target.value) })}
-            onPointerUp={handleSliderRelease}
-            onPointerCancel={handleSliderRelease}
-            onKeyUp={handleSliderRelease}
-            className="w-full cursor-pointer"
-          />
-        </div>
+            <div className="space-y-2 rounded-md border border-white/10 bg-white/5 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-300">
+                  {activeTaskColorMode === 'project' ? '未配色项目的兜底色' : '统一横条颜色'}
+                </span>
+                <div className="flex items-center gap-2">
+                  {canResetScopedColors && (
+                    <button
+                      type="button"
+                      onClick={handleResetScopedProjectColors}
+                      className="text-[10px] text-rose-300 hover:text-rose-200"
+                      title={
+                        activeTaskColorMode === 'project'
+                          ? '清除当前作用域内的本地项目覆盖色，恢复 Vikunja 项目原色或兜底色'
+                          : '清除当前作用域内的本地项目覆盖色，统一跟随此处横条颜色'
+                      }
+                    >
+                      清除项目独立色 ({scopedCustomColorCount})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => commitImmediate({ defaultTaskColor: localTheme.accentColor })}
+                    className="text-[10px] text-slate-400 hover:text-white"
+                  >
+                    跟随主题色
+                  </button>
+                </div>
+              </div>
 
-        <div>
-          <div className="mb-1 flex justify-between text-[11px]">
-            <span>横条文字不透明度</span>
-            <span className="font-mono text-slate-300">
-              {localTheme.taskTextOpacity ?? 100}%
-            </span>
-          </div>
-          <input
-            type="range"
-            min={20}
-            max={100}
-            value={localTheme.taskTextOpacity ?? 100}
-            onPointerDown={handleSliderPointerDown}
-            onChange={(e) => handleSliderInput({ taskTextOpacity: Number(e.target.value) })}
-            onPointerUp={handleSliderRelease}
-            onPointerCancel={handleSliderRelease}
-            onKeyUp={handleSliderRelease}
-            className="w-full cursor-pointer"
-          />
-        </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {ACCENT_SWATCHES.map((sw) => {
+                  const active =
+                    (localTheme.defaultTaskColor || '').toLowerCase() === sw.hex.toLowerCase();
+                  return (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      onClick={() => commitImmediate({ defaultTaskColor: sw.hex })}
+                      title={sw.label}
+                      style={{ backgroundColor: sw.hex }}
+                      className={`h-4 w-4 rounded-full border transition ${
+                        active ? 'scale-110 border-white ring-2 ring-white/50' : 'border-white/30'
+                      }`}
+                    />
+                  );
+                })}
+                <label className="ml-auto flex cursor-pointer items-center gap-1.5 rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[10.5px]">
+                  <input
+                    type="color"
+                    value={localTheme.defaultTaskColor || DEFAULT_THEME.defaultTaskColor}
+                    onChange={(e) => commitImmediate({ defaultTaskColor: e.target.value })}
+                    className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  {localTheme.defaultTaskColor.toUpperCase()}
+                </label>
+              </div>
 
-        <div className="flex items-center justify-between rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5">
-          <span className="text-[11px] text-slate-300">横条文字颜色</span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => commitImmediate({ taskTextColor: '' })}
-              className={`rounded border px-2 py-0.5 text-[10.5px] transition ${
-                !localTheme.taskTextColor
-                  ? 'accent-soft-active font-medium'
-                  : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              自动
-            </button>
-            <label className="flex cursor-pointer items-center gap-1 rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10.5px]">
+              {activeTaskColorMode === 'project' ? (
+                <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-1.5 text-[10px] text-slate-400">
+                  <span>
+                    当前：项目配色{projectColorSyncMode === 'two_way' ? '双向' : '单向'}同步
+                  </span>
+                  {onGoToGeneralSettings && (
+                    <button
+                      type="button"
+                      onClick={onGoToGeneralSettings}
+                      className="accent-text hover:underline"
+                    >
+                      前往「常规」设置
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-1.5 text-[10px] text-slate-400">
+                  <span>统一配色仅影响本地显示，不会修改服务端项目配色</span>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mb-1 flex justify-between text-[11px]">
+                <span>横条背景不透明度</span>
+                <span className="font-mono text-slate-300">{localTheme.taskBarOpacity}%</span>
+              </div>
               <input
-                type="color"
-                value={localTheme.taskTextColor || '#FFFFFF'}
-                onChange={(e) => commitImmediate({ taskTextColor: e.target.value })}
-                className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+                type="range"
+                min={0}
+                max={100}
+                value={localTheme.taskBarOpacity}
+                onPointerDown={handleSliderPointerDown}
+                onChange={(e) => handleSliderInput({ taskBarOpacity: Number(e.target.value) })}
+                onPointerUp={handleSliderRelease}
+                onPointerCancel={handleSliderRelease}
+                onKeyUp={handleSliderRelease}
+                className="w-full cursor-pointer"
               />
-              <span>{localTheme.taskTextColor ? localTheme.taskTextColor.toUpperCase() : '自选'}</span>
-            </label>
+            </div>
+
+            <div>
+              <div className="mb-1 flex justify-between text-[11px]">
+                <span>横条文字不透明度</span>
+                <span className="font-mono text-slate-300">
+                  {localTheme.taskTextOpacity ?? 100}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={20}
+                max={100}
+                value={localTheme.taskTextOpacity ?? 100}
+                onPointerDown={handleSliderPointerDown}
+                onChange={(e) => handleSliderInput({ taskTextOpacity: Number(e.target.value) })}
+                onPointerUp={handleSliderRelease}
+                onPointerCancel={handleSliderRelease}
+                onKeyUp={handleSliderRelease}
+                className="w-full cursor-pointer"
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded-md border border-white/10 bg-white/5 px-2.5 py-1.5">
+              <span className="text-[11px] text-slate-300">横条文字颜色</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => commitImmediate({ taskTextColor: '' })}
+                  className={`rounded border px-2 py-0.5 text-[10.5px] transition ${
+                    !localTheme.taskTextColor
+                      ? 'accent-soft-active font-medium'
+                      : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  自动
+                </button>
+                <label className="flex cursor-pointer items-center gap-1 rounded border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10.5px]">
+                  <input
+                    type="color"
+                    value={localTheme.taskTextColor || '#FFFFFF'}
+                    onChange={(e) => commitImmediate({ taskTextColor: e.target.value })}
+                    className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span>{localTheme.taskTextColor ? localTheme.taskTextColor.toUpperCase() : '自选'}</span>
+                </label>
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* 5. 字体与字号 */}
       <div className="space-y-2.5 rounded-lg border border-white/10 bg-white/5 p-3">
@@ -920,6 +1034,10 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                       customTheme: e.target.checked
                         ? { ...DEFAULT_THEME, ...globalTheme }
                         : null,
+                      customProjectColors: e.target.checked ? { ...projectColors } : null,
+                      customUnifiedProjectColors: e.target.checked
+                        ? { ...unifiedProjectColors }
+                        : null,
                     })
                   }
                   className="h-4 w-4 cursor-pointer"
@@ -942,6 +1060,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                         ...selectedWidget,
                         useGlobalTheme: false,
                         customTheme: { ...DEFAULT_THEME, ...globalTheme },
+                        customProjectColors: { ...projectColors },
+                        customUnifiedProjectColors: { ...unifiedProjectColors },
                       })
                     }
                     className="accent-solid-btn rounded-md px-3 py-1.5 text-[11px] font-semibold"

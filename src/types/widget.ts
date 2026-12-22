@@ -1,5 +1,7 @@
 export type ViewMode = 'month' | 'week' | 'today';
 export type WeatherProviderId = 'nmc' | 'itboy' | 'meizu' | 'open_meteo';
+export type TaskColorMode = 'project' | 'unified';
+export type ProjectColorSyncMode = 'one_way' | 'two_way';
 
 export interface WidgetThemeConfig {
   tintColor: string;
@@ -14,6 +16,7 @@ export interface WidgetThemeConfig {
   dateFontSize: number;
   taskFontSize: number;
   defaultTaskColor: string;
+  taskColorMode?: TaskColorMode;
   restBadgeColor: string;
   workBadgeColor: string;
   taskTextOpacity: number;
@@ -46,6 +49,8 @@ export interface WidgetInstanceConfig {
   snapGroupId?: string | null;
   taskBarHeight?: number | null;
   taskBarHeightAuto?: boolean;
+  customProjectColors?: Record<string, string> | null;
+  customUnifiedProjectColors?: Record<string, string> | null;
 }
 
 export interface CustomThemePreset {
@@ -143,6 +148,8 @@ export interface GeneralConfig {
   quickAddOpenDetails?: boolean;
   weekStartDay?: WeekStartDay;
   monthWeekStartDay?: WeekStartDay;
+  projectColorSyncMode?: ProjectColorSyncMode;
+  showCommonFestivals?: boolean;
   autoCheckUpdates?: boolean;
 }
 
@@ -162,6 +169,8 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   quickAddOpenDetails: false,
   weekStartDay: 'monday',
   monthWeekStartDay: 'monday',
+  projectColorSyncMode: 'one_way',
+  showCommonFestivals: false,
   autoCheckUpdates: true,
 };
 
@@ -189,6 +198,7 @@ export interface PersistedLayoutState {
   generalConfig?: GeneralConfig;
   notificationConfig?: NotificationConfig;
   projectColors?: Record<string, string>;
+  unifiedProjectColors?: Record<string, string>;
 }
 
 export const DEFAULT_THEME: WidgetThemeConfig = {
@@ -204,6 +214,7 @@ export const DEFAULT_THEME: WidgetThemeConfig = {
   dateFontSize: 12,
   taskFontSize: 11,
   defaultTaskColor: '#F4C2D7',
+  taskColorMode: 'project',
   restBadgeColor: '#F8FAFC',
   workBadgeColor: '#FCD34D',
   taskTextOpacity: 100,
@@ -242,6 +253,7 @@ export const THEME_PRESETS: ThemePreset[] = [
       gridLineOpacity: 16,
       accentColor: '#F4C2D7',
       defaultTaskColor: '#F4C2D7',
+  taskColorMode: 'project',
       taskBarOpacity: 78,
       blurIntensity: 0,
     },
@@ -310,6 +322,7 @@ export const THEME_PRESETS: ThemePreset[] = [
       gridLineOpacity: 22,
       accentColor: '#EC4899',
       defaultTaskColor: '#F4C2D7',
+  taskColorMode: 'project',
       taskBarOpacity: 86,
       blurIntensity: 72,
     },
@@ -397,9 +410,29 @@ export function resolveEffectiveTheme(
     taskFontSize: merged.taskFontSize || DEFAULT_THEME.taskFontSize,
     defaultTaskColor:
       merged.defaultTaskColor || merged.accentColor || DEFAULT_THEME.defaultTaskColor,
+    taskColorMode: merged.taskColorMode === 'unified' ? 'unified' : 'project',
     restBadgeColor: merged.restBadgeColor || DEFAULT_THEME.restBadgeColor,
     workBadgeColor: merged.workBadgeColor || DEFAULT_THEME.workBadgeColor,
     taskTextOpacity: merged.taskTextOpacity ?? DEFAULT_THEME.taskTextOpacity,
     taskTextColor: merged.taskTextColor ?? DEFAULT_THEME.taskTextColor,
   };
+}
+
+export function resolveScopedProjectColors(
+  layout: Pick<PersistedLayoutState, 'projectColors' | 'unifiedProjectColors'>,
+  widget: WidgetInstanceConfig | null | undefined,
+  taskColorMode: TaskColorMode,
+  syncMode: ProjectColorSyncMode,
+): Record<string, string> {
+  if (taskColorMode === 'project') {
+    if (syncMode === 'two_way') return {};
+    if (widget && !widget.useGlobalTheme) {
+      return widget.customProjectColors || {};
+    }
+    return layout.projectColors || {};
+  }
+  if (widget && !widget.useGlobalTheme) {
+    return widget.customUnifiedProjectColors || {};
+  }
+  return layout.unifiedProjectColors || {};
 }

@@ -119,6 +119,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
       projects,
       theme.defaultTaskColor || theme.accentColor,
       projectColors,
+      theme.taskColorMode || 'project',
     );
     const taskFontSize = theme.taskFontSize || 11;
     const { bg, textColor, textShadow } = resolveTaskBarStyle(
@@ -150,7 +151,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
           textShadow,
           minHeight: customH ? `${customH}px` : undefined,
         }}
-        className={`widget-task-text group flex cursor-pointer items-center justify-between gap-2 rounded-[5px] px-2.5 ${pyClass} text-xs transition hover:brightness-105`}
+        className={`widget-task-text group flex cursor-pointer items-center justify-between gap-2 rounded-[5px] px-2.5 ${pyClass} text-xs transition-[filter] hover:brightness-105`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <button
@@ -159,7 +160,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
               e.stopPropagation();
               onToggleDone(task);
             }}
-            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-current/55 transition ${
+            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-current/55 transition-opacity ${
               task.done ? 'bg-current/25' : 'hover:bg-current/15'
             }`}
           >
@@ -184,6 +185,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                           proj,
                           projectColors,
                           theme.defaultTaskColor || theme.accentColor,
+                          theme.taskColorMode || 'project',
                         ) || 'var(--widget-accent)',
                     }}
                   />

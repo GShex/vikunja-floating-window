@@ -163,7 +163,13 @@ export const DayTasksPopover: React.FC<DayTasksPopoverProps> = ({
         ) : (
           dayTasks.map((task) => {
             const { bg, textColor, textShadow } = resolveTaskBarStyle(
-              resolveTaskColor(task, projects, defaultTaskColor, projectColors),
+              resolveTaskColor(
+                task,
+                projects,
+                defaultTaskColor,
+                projectColors,
+                theme.taskColorMode || 'project',
+              ),
               theme.taskBarOpacity,
               theme.taskTextOpacity,
               theme.taskTextColor,

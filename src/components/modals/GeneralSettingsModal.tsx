@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   disable as disableAutostart,
   enable as enableAutostart,
@@ -62,6 +62,8 @@ interface GeneralSettingsModalProps {
     editorHeight: number;
     editorTitleWrap: boolean;
   }) => void;
+  highlightProjectColorSyncSeq?: number;
+  onConsumeProjectColorSyncHighlight?: () => void;
 }
 
 const PRIORITY_OPTIONS = [
@@ -121,7 +123,14 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
   onUpdateDefaultReminders,
   onUpdateWidget,
   onUpdateEditorPrefs,
+  highlightProjectColorSyncSeq = 0,
+  onConsumeProjectColorSyncHighlight,
 }) => {
+  const projectColorSyncRowRef = useRef<HTMLDivElement | null>(null);
+  const [pulseProjectColorSync, setPulseProjectColorSync] = useState(false);
+  const onConsumeHighlightRef = useRef(onConsumeProjectColorSyncHighlight);
+  onConsumeHighlightRef.current = onConsumeProjectColorSyncHighlight;
+  const pulseTimersRef = useRef<number[]>([]);
   const [autostart, setAutostart] = useState(false);
   const [autostartError, setAutostartError] = useState<string | null>(null);
 
@@ -171,6 +180,38 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
         .catch(() => {});
     }
   }, [weatherConfig.autoLocate, selectedProvince]);
+
+  useEffect(() => {
+    return () => {
+      for (const id of pulseTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      pulseTimersRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!highlightProjectColorSyncSeq) return;
+    for (const id of pulseTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    pulseTimersRef.current = [];
+    setPulseProjectColorSync(false);
+    const rafId = window.requestAnimationFrame(() => {
+      projectColorSyncRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    const startTimer = window.setTimeout(() => {
+      onConsumeHighlightRef.current?.();
+      setPulseProjectColorSync(true);
+    }, 220);
+    const resetTimer = window.setTimeout(() => {
+      setPulseProjectColorSync(false);
+    }, 1600);
+    pulseTimersRef.current = [startTimer, resetTimer];
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [highlightProjectColorSyncSeq]);
 
   const matchedPreset = HOLIDAY_SUBSCRIPTION_PRESETS.find(
     (p) => p.url === subUrlDraft.trim(),
@@ -571,16 +612,62 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
           </div>
         </div>
 
+        {/* 项目配色同步 */}
+        <div
+          ref={projectColorSyncRowRef}
+          onAnimationEnd={(e) => {
+            if (e.animationName === 'accent-focus-pulse') {
+              setPulseProjectColorSync(false);
+            }
+          }}
+          className={`flex items-center justify-between gap-2 rounded-md border border-white/10 bg-white/5 px-2.5 py-2 ${
+            pulseProjectColorSync ? 'accent-focus-pulse' : ''
+          }`}
+        >
+          <span className="text-[11px] text-slate-200">项目配色同步</span>
+          <div className="grid grid-cols-2 gap-1 rounded-md bg-white/5 p-0.5">
+            <button
+              type="button"
+              title="仅拉取 Vikunja 项目配色，在「项目筛选与配色」中修改颜色仅保存在本地，不写回服务端"
+              onClick={() =>
+                onUpdateGeneralConfig({
+                  ...generalConfig,
+                  projectColorSyncMode: 'one_way',
+                })
+              }
+              className={`rounded border px-3 py-1 text-[11px] transition ${
+                generalConfig.projectColorSyncMode !== 'two_way'
+                  ? 'accent-soft-active font-medium'
+                  : 'border-transparent text-slate-400 hover:text-white'
+              }`}
+            >
+              单向
+            </button>
+            <button
+              type="button"
+              title="双向同步 Vikunja 项目配色，仅在使用项目配色时生效，修改颜色会写回服务端"
+              onClick={() =>
+                onUpdateGeneralConfig({
+                  ...generalConfig,
+                  projectColorSyncMode: 'two_way',
+                })
+              }
+              className={`rounded border px-3 py-1 text-[11px] transition ${
+                generalConfig.projectColorSyncMode === 'two_way'
+                  ? 'accent-soft-active font-medium'
+                  : 'border-transparent text-slate-400 hover:text-white'
+              }`}
+            >
+              双向
+            </button>
+          </div>
+        </div>
+
         {/* 农历、节气与节假日 */}
         <div className="space-y-2.5 rounded-md border border-white/10 bg-white/5 p-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
-              <CalendarCheck2 className="h-3.5 w-3.5 accent-text" />
-              农历、节气与节假日
-            </div>
-            <span className="text-[10px] text-emerald-300">
-              {dayCount > 0 ? `已缓存 ${dayCount} 天 (${yearRangeText})` : '离线模式'}
-            </span>
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
+            <CalendarCheck2 className="h-3.5 w-3.5 accent-text" />
+            农历、节气与节假日
           </div>
 
           {onUpdateWidget && calendarWidgets.length > 0 && (
@@ -606,8 +693,31 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
             </div>
           )}
 
+          <label
+            className="flex cursor-pointer items-center justify-between pt-0.5"
+            title="仅对已开启「农历、节气与节假日」的视图生效"
+          >
+            <span className="text-[11px] text-slate-200">显示常见传统/公历节日</span>
+            <input
+              type="checkbox"
+              checked={Boolean(generalConfig.showCommonFestivals)}
+              onChange={(e) =>
+                onUpdateGeneralConfig({
+                  ...generalConfig,
+                  showCommonFestivals: e.target.checked,
+                })
+              }
+              className="h-4 w-4 shrink-0 cursor-pointer"
+            />
+          </label>
+
           <div className="space-y-2 border-t border-white/10 pt-2">
-            <div className="text-[11px] text-slate-300">节假日订阅源</div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-300">节假日订阅源</span>
+              <span className="shrink-0 text-[10px] text-emerald-300">
+                {dayCount > 0 ? `已缓存 ${dayCount} 天 (${yearRangeText})` : '离线模式'}
+              </span>
+            </div>
             <select
               value={matchedPreset ? matchedPreset.id : 'custom'}
               onChange={(e) => {

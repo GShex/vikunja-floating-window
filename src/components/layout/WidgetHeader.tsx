@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  ChevronLeft,
+  ChevronRight,
   Link2,
   MoreVertical,
   PanelRightClose,
@@ -25,6 +27,8 @@ interface WidgetHeaderProps {
   onToggleSnapBind: () => void;
   onToggleWidgetEdgeHide: (enabled: boolean) => void;
   onTogglePinned: (pinned: boolean) => void;
+  onPrevPeriod: () => void;
+  onNextPeriod: () => void;
 }
 
 export const WidgetHeader: React.FC<WidgetHeaderProps> = ({
@@ -40,6 +44,8 @@ export const WidgetHeader: React.FC<WidgetHeaderProps> = ({
   onToggleSnapBind,
   onToggleWidgetEdgeHide,
   onTogglePinned,
+  onPrevPeriod,
+  onNextPeriod,
 }) => {
   const headerRef = useRef<HTMLDivElement | null>(null);
   const periodBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -64,13 +70,15 @@ export const WidgetHeader: React.FC<WidgetHeaderProps> = ({
     return () => observer.disconnect();
   }, []);
 
+  const viewMode = widget?.viewMode ?? 'month';
+  const showPeriodNav = viewMode === 'month' || viewMode === 'week';
   const hasBindBtn = isBound || hasSnappedNeighbor;
   const baseThreshold =
-    widget?.viewMode === 'today' ? 350 : widget?.viewMode === 'week' ? 410 : 280;
+    viewMode === 'today' ? 350 : viewMode === 'week' ? 456 : 326;
   const compactThreshold =
     baseThreshold + (hasBindBtn ? 28 : 0) + (showWeather ? 90 : 0);
   const isCompactHeader =
-    headerWidth > 0 ? headerWidth < compactThreshold : widget?.viewMode === 'today';
+    headerWidth > 0 ? headerWidth < compactThreshold : viewMode === 'today';
 
   const openHeaderPopover = async (
     btnEl: HTMLElement | null,
@@ -130,16 +138,62 @@ export const WidgetHeader: React.FC<WidgetHeaderProps> = ({
       }`}
     >
       <div className="relative flex items-center gap-0.5 min-w-0">
+        {showPeriodNav && (
+          <button
+            data-no-drag="true"
+            type="button"
+            onClick={onPrevPeriod}
+            className="shrink-0 rounded p-1 opacity-75 transition hover:bg-white/15 hover:opacity-100"
+            title={viewMode === 'week' ? '上一周' : '上一月'}
+            aria-label={viewMode === 'week' ? '上一周' : '上一月'}
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+        )}
+
         <button
           ref={periodBtnRef}
           data-no-drag="true"
           type="button"
           onClick={() => openHeaderPopover(periodBtnRef.current, 'period', 'left')}
-          className="truncate rounded px-1.5 py-0.5 text-[0.9rem] font-medium tracking-wide transition hover:bg-white/10"
+          className={
+            showPeriodNav
+              ? 'inline-grid min-w-0 grid-cols-[minmax(0,1fr)] place-items-center overflow-hidden rounded px-1.5 py-0.5 text-[0.9rem] font-medium tracking-wide tabular-nums transition hover:bg-white/10'
+              : 'truncate rounded px-1.5 py-0.5 text-[0.9rem] font-medium tracking-wide transition hover:bg-white/10'
+          }
           title="点击选择日期范围或回到今天"
         >
-          {periodTitle}
+          {showPeriodNav ? (
+            <>
+              <span
+                aria-hidden="true"
+                className="invisible col-start-1 row-start-1 h-0 overflow-hidden whitespace-nowrap select-none"
+              >
+                {viewMode === 'week'
+                  ? '8888年 88月 · 第88周 (88.88 - 88.88)'
+                  : '8888年 88月'}
+              </span>
+              <span className="col-start-1 row-start-1 w-full truncate text-center">
+                {periodTitle}
+              </span>
+            </>
+          ) : (
+            periodTitle
+          )}
         </button>
+
+        {showPeriodNav && (
+          <button
+            data-no-drag="true"
+            type="button"
+            onClick={onNextPeriod}
+            className="shrink-0 rounded p-1 opacity-75 transition hover:bg-white/15 hover:opacity-100"
+            title={viewMode === 'week' ? '下一周' : '下一月'}
+            aria-label={viewMode === 'week' ? '下一周' : '下一月'}
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        )}
 
         <button
           ref={menuBtnRef}

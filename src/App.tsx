@@ -23,10 +23,13 @@ import {
   GeneralConfig,
   NotificationConfig,
   PersistedLayoutState,
+  ProjectColorSyncMode,
   ReminderAlertPayload,
+  TaskColorMode,
   WeatherConfig,
   WeekStartDay,
   resolveEffectiveTheme,
+  resolveScopedProjectColors,
   WidgetInstanceConfig,
   WidgetThemeConfig,
 } from './types/widget';
@@ -42,6 +45,7 @@ import {
   optimisticUpdateTask,
   pickDefaultProjectId,
   showSyncToast,
+  updateVikunjaProjectColor,
   useSyncStore,
 } from './services/syncEngine';
 import { initHolidaySubscriptionBridge } from './services/holidaySubscription';
@@ -239,10 +243,16 @@ interface FilterPopoverWindowProps {
   globalTheme: WidgetThemeConfig;
   projects: ReturnType<typeof useSyncStore.getState>['snapshot']['projects'];
   projectColors: Record<string, string>;
+  unifiedProjectColors: Record<string, string>;
   weatherConfig: WeatherConfig;
   generalConfig: GeneralConfig;
   weekStartDay: WeekStartDay;
-  onUpdateProjectColors: (next: Record<string, string>) => void;
+  onUpdateScopedProjectColors: (
+    targetWidget: WidgetInstanceConfig | null | undefined,
+    mode: TaskColorMode,
+    next: Record<string, string>,
+  ) => void;
+  onUpdateServerProjectColor: (projectId: number, hex: string) => Promise<unknown>;
   onUpdateGeneralConfig: (next: GeneralConfig) => void;
   onUpdateWeatherConfig: (next: WeatherConfig) => void;
   onPreviewWidget: (next: WidgetInstanceConfig) => void;
@@ -257,10 +267,12 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
   globalTheme,
   projects,
   projectColors,
+  unifiedProjectColors,
   weatherConfig,
   generalConfig,
   weekStartDay,
-  onUpdateProjectColors,
+  onUpdateScopedProjectColors,
+  onUpdateServerProjectColor,
   onUpdateGeneralConfig,
   onUpdateWeatherConfig,
   onPreviewWidget,
@@ -358,6 +370,16 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
     invoke('close_filter_popover').catch(console.error);
   };
   const defaultTaskColor = filterTheme.defaultTaskColor || filterTheme.accentColor;
+  const filterColorMode: TaskColorMode =
+    filterTheme.taskColorMode === 'unified' ? 'unified' : 'project';
+  const filterSyncMode: ProjectColorSyncMode =
+    generalConfig.projectColorSyncMode === 'two_way' ? 'two_way' : 'one_way';
+  const filterProjectColors = resolveScopedProjectColors(
+    { projectColors, unifiedProjectColors },
+    filterTargetWidget,
+    filterColorMode,
+    filterSyncMode,
+  );
   const resetKey = `${requestId}:${kind}:${filterTargetWidget.id}:${filterContext.anchorDateIso || ''}:${
     filterContext.isCompactHeader ? '1' : '0'
   }:${filterContext.hasSnappedNeighbor ? '1' : '0'}`;
@@ -368,13 +390,18 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
       <ProjectFilterPopover
         standaloneWindow
         projects={projects}
-        projectColors={projectColors}
+        projectColors={filterProjectColors}
         defaultTaskColor={defaultTaskColor}
+        taskColorMode={filterColorMode}
+        projectColorSyncMode={filterSyncMode}
         widget={filterTargetWidget}
         weatherGlobalEnabled={weatherConfig.enabled}
         quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
         taskFontSize={filterTheme.taskFontSize || 11}
-        onUpdateProjectColors={onUpdateProjectColors}
+        onUpdateProjectColors={(next) =>
+          onUpdateScopedProjectColors(filterTargetWidget, filterColorMode, next)
+        }
+        onUpdateServerProjectColor={onUpdateServerProjectColor}
         onToggleQuickAddOpenDetails={(enabled) =>
           onUpdateGeneralConfig({ ...generalConfig, quickAddOpenDetails: enabled })
         }
@@ -600,7 +627,12 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
                   className="h-2 w-2 shrink-0 rounded-full"
                   style={{
                     backgroundColor:
-                      resolveProjectColor(p, projectColors, defaultTaskColor) ||
+                      resolveProjectColor(
+                        p,
+                        filterProjectColors,
+                        defaultTaskColor,
+                        filterColorMode,
+                      ) ||
                       defaultTaskColor ||
                       'var(--widget-accent)',
                   }}
@@ -673,11 +705,13 @@ export const App: React.FC = () => {
     generalConfig: DEFAULT_GENERAL_CONFIG,
     notificationConfig: DEFAULT_NOTIFICATION_CONFIG,
     projectColors: {},
+    unifiedProjectColors: {},
   });
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>(() =>
     normalizeSettingsTab(initialTab),
   );
   const [settingsTargetWidgetId, setSettingsTargetWidgetId] = useState<string | null>(null);
+  const [highlightProjectColorSyncSeq, setHighlightProjectColorSyncSeq] = useState(0);
   const [filterContext, setFilterContext] = useState<FilterWindowPayload | null>(null);
   const [filterPhase, setFilterPhase] = useState<FilterPhase>('preparing');
   const filterContextRef = useRef<FilterWindowPayload | null>(null);
@@ -728,6 +762,12 @@ export const App: React.FC = () => {
     () => layout.projectColors || {},
     [layout.projectColors],
   );
+  const unifiedProjectColors = useMemo(
+    () => layout.unifiedProjectColors || {},
+    [layout.unifiedProjectColors],
+  );
+  const projectColorSyncMode: ProjectColorSyncMode =
+    generalConfig.projectColorSyncMode === 'two_way' ? 'two_way' : 'one_way';
   const editorWidth = layout.editorWidth ?? 400;
   const editorHeight = layout.editorHeight ?? 600;
   const editorTitleWrap = layout.editorTitleWrap ?? true;
@@ -999,7 +1039,26 @@ export const App: React.FC = () => {
 
     const bgRgba = hexToRgbaString(effectiveTheme.tintColor, effectiveTheme.tintOpacity);
     root.style.setProperty('--widget-bg-rgba', bgRgba);
-  }, [effectiveTheme, isSettingsWindow, isEditorWindow, isFilterWindow, isReminderWindow, layout.globalTheme]);
+  }, [
+    effectiveTheme.fontScale,
+    effectiveTheme.dateFontSize,
+    effectiveTheme.taskFontSize,
+    effectiveTheme.calendarFontFamily,
+    effectiveTheme.taskFontFamily,
+    effectiveTheme.textColor,
+    effectiveTheme.textShadow,
+    effectiveTheme.gridLineOpacity,
+    effectiveTheme.restBadgeColor,
+    effectiveTheme.workBadgeColor,
+    effectiveTheme.tintColor,
+    effectiveTheme.tintOpacity,
+    effectiveTheme.accentColor,
+    layout.globalTheme.accentColor,
+    isSettingsWindow,
+    isEditorWindow,
+    isFilterWindow,
+    isReminderWindow,
+  ]);
 
   const filteredTasks = useMemo(() => {
     if (!currentWidget) return snapshot.tasks;
@@ -1031,6 +1090,18 @@ export const App: React.FC = () => {
     }
     return d.format('YYYY年 M月');
   }, [anchorDate, currentWidget?.viewMode, weekStartDay]);
+
+  const handleStepPeriod = (delta: -1 | 1) => {
+    if (currentWidget?.viewMode === 'today') return;
+    setAnchorDate((prev) => {
+      const d = dayjs(prev);
+      if (currentWidget?.viewMode === 'week') {
+        return d.add(delta * 7, 'day').toDate();
+      }
+      return d.startOf('month').add(delta, 'month').toDate();
+    });
+    setSelectedDateKey(null);
+  };
 
   const handlePreviewGlobalTheme = (theme: WidgetThemeConfig) => {
     invoke('preview_global_theme', { theme }).catch(console.error);
@@ -1118,6 +1189,31 @@ export const App: React.FC = () => {
   const handleUpdateProjectColors = (next: Record<string, string>) => {
     setLayout((prev) => ({ ...prev, projectColors: next }));
     invoke('update_project_colors', { projectColors: next }).catch(console.error);
+  };
+
+  const handleUpdateUnifiedProjectColors = (next: Record<string, string>) => {
+    setLayout((prev) => ({ ...prev, unifiedProjectColors: next }));
+    invoke('update_unified_project_colors', { unifiedProjectColors: next }).catch(console.error);
+  };
+
+  const handleUpdateScopedProjectColors = (
+    targetWidget: WidgetInstanceConfig | null | undefined,
+    mode: TaskColorMode,
+    next: Record<string, string>,
+  ) => {
+    if (targetWidget && !targetWidget.useGlobalTheme) {
+      handleUpdateWidget(
+        mode === 'unified'
+          ? { ...targetWidget, customUnifiedProjectColors: next }
+          : { ...targetWidget, customProjectColors: next },
+      );
+      return;
+    }
+    if (mode === 'unified') {
+      handleUpdateUnifiedProjectColors(next);
+    } else {
+      handleUpdateProjectColors(next);
+    }
   };
 
   const handleToggleWidgetEdgeHide = (enabled: boolean) => {
@@ -1402,10 +1498,12 @@ export const App: React.FC = () => {
         globalTheme={layout.globalTheme}
         projects={snapshot.projects}
         projectColors={projectColors}
+        unifiedProjectColors={unifiedProjectColors}
         weatherConfig={weatherConfig}
         generalConfig={generalConfig}
         weekStartDay={weekStartDay}
-        onUpdateProjectColors={handleUpdateProjectColors}
+        onUpdateScopedProjectColors={handleUpdateScopedProjectColors}
+        onUpdateServerProjectColor={updateVikunjaProjectColor}
         onUpdateGeneralConfig={handleUpdateGeneralConfig}
         onUpdateWeatherConfig={handleUpdateWeatherConfig}
         onPreviewWidget={handlePreviewWidget}
@@ -1415,6 +1513,14 @@ export const App: React.FC = () => {
   }
 
   if (isReminderWindow) {
+    const reminderColorMode: TaskColorMode =
+      layout.globalTheme.taskColorMode === 'unified' ? 'unified' : 'project';
+    const reminderProjectColors = resolveScopedProjectColors(
+      { projectColors, unifiedProjectColors },
+      null,
+      reminderColorMode,
+      projectColorSyncMode,
+    );
     return (
       <div className="h-full w-full p-0">
         <ReminderPopupWindow
@@ -1422,8 +1528,9 @@ export const App: React.FC = () => {
           notificationConfig={notificationConfig}
           tasks={snapshot.tasks}
           projects={snapshot.projects}
-          projectColors={projectColors}
+          projectColors={reminderProjectColors}
           defaultTaskColor={layout.globalTheme.defaultTaskColor || layout.globalTheme.accentColor}
+          taskColorMode={reminderColorMode}
           onDismiss={(alertKey) => {
             invoke('dismiss_reminder_alert', { alertKey }).catch(console.error);
           }}
@@ -1543,7 +1650,14 @@ export const App: React.FC = () => {
               widgets={layout.widgets}
               customPresets={layout.customPresets || []}
               projectColors={projectColors}
+              unifiedProjectColors={unifiedProjectColors}
+              projectColorSyncMode={projectColorSyncMode}
               onResetProjectColors={() => handleUpdateProjectColors({})}
+              onResetUnifiedProjectColors={() => handleUpdateUnifiedProjectColors({})}
+              onGoToGeneralSettings={() => {
+                setSettingsTab('general');
+                setHighlightProjectColorSyncSeq((n) => n + 1);
+              }}
               onPreviewGlobalTheme={handlePreviewGlobalTheme}
               onUpdateGlobalTheme={handleUpdateGlobalTheme}
               onPreviewWidget={handlePreviewWidget}
@@ -1563,6 +1677,8 @@ export const App: React.FC = () => {
               onUpdateDefaultReminders={handleSaveDefaultReminders}
               onUpdateWidget={handleUpdateWidget}
               onUpdateEditorPrefs={handleUpdateEditorPrefs}
+              highlightProjectColorSyncSeq={highlightProjectColorSyncSeq}
+              onConsumeProjectColorSyncHighlight={() => setHighlightProjectColorSyncSeq(0)}
             />
           ) : settingsTab === 'notifications' ? (
             <NotificationSettingsModal
@@ -1578,6 +1694,14 @@ export const App: React.FC = () => {
   }
 
   const pinned = currentWidget?.pinnedToDesktop ?? true;
+  const effectiveTaskColorMode: TaskColorMode =
+    effectiveTheme.taskColorMode === 'unified' ? 'unified' : 'project';
+  const effectiveProjectColors = resolveScopedProjectColors(
+    { projectColors, unifiedProjectColors },
+    currentWidget,
+    effectiveTaskColorMode,
+    projectColorSyncMode,
+  );
   const viewMode = currentWidget?.viewMode ?? 'month';
   const widgetShowWeather = weatherConfig.enabled && (currentWidget?.showWeather ?? true);
 
@@ -1734,13 +1858,16 @@ export const App: React.FC = () => {
         onToggleSnapBind={handleToggleSnapBind}
         onToggleWidgetEdgeHide={handleToggleWidgetEdgeHide}
         onTogglePinned={handleToggleWidgetPinned}
+        onPrevPeriod={() => handleStepPeriod(-1)}
+        onNextPeriod={() => handleStepPeriod(1)}
       />
 
       <QuickAddBar
         windowLabel={windowLabel}
         projects={snapshot.projects}
-        projectColors={projectColors}
+        projectColors={effectiveProjectColors}
         defaultTaskColor={effectiveTheme.defaultTaskColor || effectiveTheme.accentColor}
+        taskColorMode={effectiveTaskColorMode}
         widget={currentWidget}
         quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
         onQuickCreate={handleQuickCreate}
@@ -1780,11 +1907,12 @@ export const App: React.FC = () => {
             selectedDateKey={selectedDateKey}
             tasks={filteredTasks}
             projects={snapshot.projects}
-            projectColors={projectColors}
+            projectColors={effectiveProjectColors}
             theme={effectiveTheme}
             taskBarHeight={currentWidget?.taskBarHeight ?? null}
             taskBarHeightAuto={currentWidget?.taskBarHeightAuto ?? true}
             showChineseCalendar={currentWidget?.showChineseCalendar ?? true}
+            showCommonFestivals={Boolean(generalConfig.showCommonFestivals)}
             showWeather={widgetShowWeather}
             onSelectDate={(dk) => setSelectedDateKey(dk)}
             onCreateAtDate={handleOpenCreateEditor}
@@ -1801,11 +1929,12 @@ export const App: React.FC = () => {
             selectedDateKey={selectedDateKey}
             tasks={filteredTasks}
             projects={snapshot.projects}
-            projectColors={projectColors}
+            projectColors={effectiveProjectColors}
             theme={effectiveTheme}
             taskBarHeight={currentWidget?.taskBarHeight ?? null}
             taskBarHeightAuto={currentWidget?.taskBarHeightAuto ?? true}
             showChineseCalendar={currentWidget?.showChineseCalendar ?? true}
+            showCommonFestivals={Boolean(generalConfig.showCommonFestivals)}
             showWeather={widgetShowWeather}
             onSelectDate={(dk) => setSelectedDateKey(dk)}
             onCreateAtDate={handleOpenCreateEditor}
@@ -1820,7 +1949,7 @@ export const App: React.FC = () => {
             anchorDate={anchorDate}
             tasks={filteredTasks}
             projects={snapshot.projects}
-            projectColors={projectColors}
+            projectColors={effectiveProjectColors}
             theme={effectiveTheme}
             taskBarHeight={currentWidget?.taskBarHeight ?? null}
             onEditTask={handleOpenEditEditor}
@@ -1837,7 +1966,8 @@ export const App: React.FC = () => {
                 draggingTask,
                 snapshot.projects,
                 effectiveTheme.defaultTaskColor || effectiveTheme.accentColor,
-                projectColors,
+                effectiveProjectColors,
+                effectiveTaskColorMode,
               ),
               Math.max(50, effectiveTheme.taskBarOpacity),
               effectiveTheme.taskTextOpacity,

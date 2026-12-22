@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { BellRing, Check, Clock, ExternalLink, X } from 'lucide-react';
 import { VikunjaProject, VikunjaTask } from '../../types/vikunja';
-import { NotificationConfig, ReminderAlertPayload } from '../../types/widget';
+import { NotificationConfig, ReminderAlertPayload, TaskColorMode } from '../../types/widget';
 import { resolveProjectColor } from '../../utils/calendarGrid';
 
 interface ReminderPopupWindowProps {
@@ -12,6 +12,7 @@ interface ReminderPopupWindowProps {
   projects: VikunjaProject[];
   projectColors: Record<string, string>;
   defaultTaskColor?: string;
+  taskColorMode?: TaskColorMode;
   onDismiss: (alertKey: string) => void;
   onClearAll: () => void;
   onSnooze: (alertKey: string, minutes: number) => void;
@@ -59,6 +60,7 @@ export const ReminderPopupWindow: React.FC<ReminderPopupWindowProps> = ({
   projects,
   projectColors,
   defaultTaskColor,
+  taskColorMode = 'project',
   onDismiss,
   onClearAll,
   onSnooze,
@@ -195,7 +197,7 @@ export const ReminderPopupWindow: React.FC<ReminderPopupWindowProps> = ({
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="widget-glass-popover relative flex h-full w-full flex-col overflow-hidden rounded-xl text-xs text-slate-100 select-none"
+      className="widget-glass-popover relative flex h-full w-full flex-col overflow-hidden rounded-xl text-xs text-slate-100 !shadow-none select-none"
     >
       {/* 标题栏 */}
       <div
@@ -253,7 +255,7 @@ export const ReminderPopupWindow: React.FC<ReminderPopupWindowProps> = ({
         {alerts.map((alert) => {
           const project = projects.find((p) => p.id === alert.projectId);
           const dotColor =
-            resolveProjectColor(project, projectColors, defaultTaskColor) ||
+            resolveProjectColor(project, projectColors, defaultTaskColor, taskColorMode) ||
             defaultTaskColor ||
             'var(--widget-accent)';
           const matchedTask =

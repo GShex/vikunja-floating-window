@@ -530,7 +530,7 @@ impl GeneralConfig {
 
     pub fn to_native_interaction(&self) -> NativeInteractionConfig {
         NativeInteractionConfig {
-            edge_hide_enabled: self.edge_hide_enabled,
+            edge_hide_enabled: true,
             edge_peek_px: self.edge_peek_width.min(15) as i32,
             edge_hide_delay_ms: self.edge_hide_delay_ms.clamp(100, 30000) as u64,
             edge_hide_on_outside_click: self.edge_hide_on_outside_click,
@@ -1755,7 +1755,7 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
         EdgeHideSuppressMode::FullscreenOrMaximized => "maximized",
     };
     let sanitized = GeneralConfig {
-        edge_hide_enabled: general_config.edge_hide_enabled,
+        edge_hide_enabled: true,
         edge_peek_width: general_config.edge_peek_width.min(15),
         edge_hide_delay_ms: general_config.edge_hide_delay_ms.clamp(100, 30000),
         edge_hide_on_outside_click: general_config.edge_hide_on_outside_click,

@@ -21,7 +21,6 @@ interface WidgetHeaderProps {
   periodTitle: string;
   anchorDate: Date;
   showWeather: boolean;
-  globalEdgeHideEnabled: boolean;
   isBound: boolean;
   hasSnappedNeighbor: boolean;
   onToggleSnapBind: () => void;
@@ -38,7 +37,6 @@ export const WidgetHeader: React.FC<WidgetHeaderProps> = ({
   periodTitle,
   anchorDate,
   showWeather,
-  globalEdgeHideEnabled,
   isBound,
   hasSnappedNeighbor,
   onToggleSnapBind,
@@ -55,7 +53,7 @@ export const WidgetHeader: React.FC<WidgetHeaderProps> = ({
   const [headerWidth, setHeaderWidth] = useState(0);
 
   const pinned = widget?.pinnedToDesktop ?? true;
-  const edgeHideOn = globalEdgeHideEnabled && (widget?.edgeHideEnabled ?? true);
+  const edgeHideOn = widget?.edgeHideEnabled ?? true;
   const weather = useWeatherStore((s) => s.weather);
 
   useEffect(() => {

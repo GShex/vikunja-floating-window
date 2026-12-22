@@ -305,155 +305,136 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
         </div>
 
         {/* 贴边隐藏 */}
-        <div className="space-y-2 rounded-md border border-white/10 bg-white/5 p-2.5">
-          <label className="flex cursor-pointer items-center justify-between">
-            <span className="font-medium text-slate-100">贴边自动隐藏</span>
+        <div className="space-y-2.5 rounded-md border border-white/10 bg-white/5 p-2.5">
+          <div>
+            <div className="mb-1 flex justify-between text-[10.5px]">
+              <span>贴边自动隐藏后保留宽度</span>
+              <span className="font-mono text-slate-300">
+                {generalConfig.edgePeekWidth} px
+              </span>
+            </div>
             <input
-              type="checkbox"
-              checked={generalConfig.edgeHideEnabled}
+              type="range"
+              min={0}
+              max={15}
+              step={1}
+              value={Math.min(15, Math.max(0, generalConfig.edgePeekWidth ?? 6))}
               onChange={(e) =>
                 onUpdateGeneralConfig({
                   ...generalConfig,
-                  edgeHideEnabled: e.target.checked,
+                  edgePeekWidth: Number(e.target.value),
+                })
+              }
+              className="w-full cursor-pointer"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 flex justify-between text-[10.5px]">
+              <span>弹出后暂留时间</span>
+              <span className="font-mono text-slate-300">
+                {generalConfig.edgeHideDelayMs < 1000
+                  ? `${generalConfig.edgeHideDelayMs} ms`
+                  : `${(generalConfig.edgeHideDelayMs / 1000).toFixed(1).replace(/\.0$/, '')} 秒`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={200}
+              max={30000}
+              step={100}
+              value={Math.min(30000, Math.max(200, generalConfig.edgeHideDelayMs))}
+              onChange={(e) =>
+                onUpdateGeneralConfig({
+                  ...generalConfig,
+                  edgeHideDelayMs: Number(e.target.value),
+                })
+              }
+              className="w-full cursor-pointer"
+            />
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {[
+                { label: '0.3秒', ms: 300 },
+                { label: '0.5秒', ms: 500 },
+                { label: '1秒', ms: 1000 },
+                { label: '3秒', ms: 3000 },
+                { label: '5秒', ms: 5000 },
+                { label: '10秒', ms: 10000 },
+                { label: '30秒', ms: 30000 },
+              ].map((opt) => {
+                const active = generalConfig.edgeHideDelayMs === opt.ms;
+                return (
+                  <button
+                    key={opt.ms}
+                    type="button"
+                    onClick={() =>
+                      onUpdateGeneralConfig({
+                        ...generalConfig,
+                        edgeHideDelayMs: opt.ms,
+                      })
+                    }
+                    className={`rounded-full px-2 py-0.5 text-[10px] transition ${
+                      active
+                        ? 'accent-solid-btn font-semibold'
+                        : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between border-t border-white/10 pt-2">
+            <span className="text-[11px] text-slate-200">暂留期间点击桌面其他部分收回</span>
+            <input
+              type="checkbox"
+              checked={generalConfig.edgeHideOnOutsideClick ?? true}
+              onChange={(e) =>
+                onUpdateGeneralConfig({
+                  ...generalConfig,
+                  edgeHideOnOutsideClick: e.target.checked,
                 })
               }
               className="h-4 w-4 shrink-0 cursor-pointer"
             />
           </label>
 
-          {generalConfig.edgeHideEnabled && (
-            <div className="space-y-2.5 border-t border-white/10 pt-2">
-              <div>
-                <div className="mb-1 flex justify-between text-[10.5px]">
-                  <span>收起后保留宽度</span>
-                  <span className="font-mono text-slate-300">
-                    {generalConfig.edgePeekWidth} px
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={15}
-                  step={1}
-                  value={Math.min(15, Math.max(0, generalConfig.edgePeekWidth ?? 6))}
-                  onChange={(e) =>
-                    onUpdateGeneralConfig({
-                      ...generalConfig,
-                      edgePeekWidth: Number(e.target.value),
-                    })
-                  }
-                  className="w-full cursor-pointer"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1 flex justify-between text-[10.5px]">
-                  <span>弹出后暂留时间</span>
-                  <span className="font-mono text-slate-300">
-                    {generalConfig.edgeHideDelayMs < 1000
-                      ? `${generalConfig.edgeHideDelayMs} ms`
-                      : `${(generalConfig.edgeHideDelayMs / 1000).toFixed(1).replace(/\.0$/, '')} 秒`}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={200}
-                  max={30000}
-                  step={100}
-                  value={Math.min(30000, Math.max(200, generalConfig.edgeHideDelayMs))}
-                  onChange={(e) =>
-                    onUpdateGeneralConfig({
-                      ...generalConfig,
-                      edgeHideDelayMs: Number(e.target.value),
-                    })
-                  }
-                  className="w-full cursor-pointer"
-                />
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {[
-                    { label: '0.3秒', ms: 300 },
-                    { label: '0.5秒', ms: 500 },
-                    { label: '1秒', ms: 1000 },
-                    { label: '3秒', ms: 3000 },
-                    { label: '5秒', ms: 5000 },
-                    { label: '10秒', ms: 10000 },
-                    { label: '30秒', ms: 30000 },
-                  ].map((opt) => {
-                    const active = generalConfig.edgeHideDelayMs === opt.ms;
-                    return (
-                      <button
-                        key={opt.ms}
-                        type="button"
-                        onClick={() =>
-                          onUpdateGeneralConfig({
-                            ...generalConfig,
-                            edgeHideDelayMs: opt.ms,
-                          })
-                        }
-                        className={`rounded-full px-2 py-0.5 text-[10px] transition ${
-                          active
-                            ? 'accent-solid-btn font-semibold'
-                            : 'bg-white/10 text-slate-300 hover:bg-white/20'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <label className="flex cursor-pointer items-center justify-between border-t border-white/10 pt-2">
-                <span className="text-[11px] text-slate-200">暂留期间点击桌面其他部分收回</span>
-                <input
-                  type="checkbox"
-                  checked={generalConfig.edgeHideOnOutsideClick ?? true}
-                  onChange={(e) =>
-                    onUpdateGeneralConfig({
-                      ...generalConfig,
-                      edgeHideOnOutsideClick: e.target.checked,
-                    })
-                  }
-                  className="h-4 w-4 shrink-0 cursor-pointer"
-                />
-              </label>
-
-              <div className="space-y-1.5 border-t border-white/10 pt-2">
-                <div className="text-[11px] text-slate-200">前台防误触不弹出</div>
-                <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-white/5 p-1">
-                  {EDGE_HIDE_SUPPRESS_OPTIONS.map((opt) => {
-                    const activeMode: EdgeHideSuppressMode =
-                      generalConfig.edgeHideSuppressMode ??
-                      (generalConfig.edgeHideSuppressInFullscreen === false
-                        ? 'none'
-                        : 'fullscreen');
-                    const active = activeMode === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        title={opt.title}
-                        onClick={() =>
-                          onUpdateGeneralConfig({
-                            ...generalConfig,
-                            edgeHideSuppressMode: opt.id,
-                            edgeHideSuppressInFullscreen: opt.id !== 'none',
-                          })
-                        }
-                        className={`rounded border py-1 text-[10.5px] transition ${
-                          active
-                            ? 'accent-soft-active font-medium'
-                            : 'border-transparent text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+          <div className="space-y-1.5 border-t border-white/10 pt-2">
+            <div className="text-[11px] text-slate-200">前台防误触不弹出</div>
+            <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-white/5 p-1">
+              {EDGE_HIDE_SUPPRESS_OPTIONS.map((opt) => {
+                const activeMode: EdgeHideSuppressMode =
+                  generalConfig.edgeHideSuppressMode ??
+                  (generalConfig.edgeHideSuppressInFullscreen === false
+                    ? 'none'
+                    : 'fullscreen');
+                const active = activeMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    title={opt.title}
+                    onClick={() =>
+                      onUpdateGeneralConfig({
+                        ...generalConfig,
+                        edgeHideSuppressMode: opt.id,
+                        edgeHideSuppressInFullscreen: opt.id !== 'none',
+                      })
+                    }
+                    className={`rounded border py-1 text-[10.5px] transition ${
+                      active
+                        ? 'accent-soft-active font-medium'
+                        : 'border-transparent text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
-          )}
+          </div>
         </div>
 
         {/* 多浮窗磁吸对齐 */}

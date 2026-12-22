@@ -16,7 +16,6 @@ interface HeaderMenuPopoverProps {
   widget: WidgetInstanceConfig | null;
   isCompactHeader: boolean;
   hasSnappedNeighbor: boolean;
-  globalEdgeHideEnabled: boolean;
   onUpdateWidget: (next: WidgetInstanceConfig) => void;
   onTogglePinned: (nextPinned: boolean) => void;
   onToggleWidgetEdgeHide: (enabled: boolean) => void;
@@ -30,7 +29,6 @@ export const HeaderMenuPopover: React.FC<HeaderMenuPopoverProps> = ({
   widget,
   isCompactHeader,
   hasSnappedNeighbor,
-  globalEdgeHideEnabled,
   onUpdateWidget,
   onTogglePinned,
   onToggleWidgetEdgeHide,
@@ -40,7 +38,7 @@ export const HeaderMenuPopover: React.FC<HeaderMenuPopoverProps> = ({
   onClose,
 }) => {
   const pinned = widget?.pinnedToDesktop ?? true;
-  const edgeHideOn = globalEdgeHideEnabled && (widget?.edgeHideEnabled ?? true);
+  const edgeHideOn = widget?.edgeHideEnabled ?? true;
   const isBound = Boolean(widget?.snapGroupId);
   const showBindOption = isBound || hasSnappedNeighbor;
 

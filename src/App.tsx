@@ -450,7 +450,6 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
           widget={filterTargetWidget}
           isCompactHeader={Boolean(filterContext.isCompactHeader)}
           hasSnappedNeighbor={Boolean(filterContext.hasSnappedNeighbor)}
-          globalEdgeHideEnabled={generalConfig.edgeHideEnabled}
           onUpdateWidget={onUpdateWidget}
           onTogglePinned={(nextPinned) => {
             onUpdateWidget({ ...filterTargetWidget, pinnedToDesktop: nextPinned });
@@ -461,9 +460,6 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
           }}
           onToggleWidgetEdgeHide={(enabled) => {
             onUpdateWidget({ ...filterTargetWidget, edgeHideEnabled: enabled });
-            if (enabled && !generalConfig.edgeHideEnabled) {
-              onUpdateGeneralConfig({ ...generalConfig, edgeHideEnabled: true });
-            }
             emit<ShowToastEvent>('widget:show-toast', {
               widgetId: filterTargetWidget.id,
               message: filterTargetWidget.snapGroupId
@@ -1220,9 +1216,6 @@ export const App: React.FC = () => {
     if (currentWidget) {
       handleUpdateWidget({ ...currentWidget, edgeHideEnabled: enabled });
     }
-    if (enabled && !generalConfig.edgeHideEnabled) {
-      handleUpdateGeneralConfig({ ...generalConfig, edgeHideEnabled: true });
-    }
     if (currentWidget?.snapGroupId) {
       showSyncToast(enabled ? '已同步开启绑定组贴边自动隐藏' : '已同步关闭绑定组贴边自动隐藏');
     } else {
@@ -1852,7 +1845,6 @@ export const App: React.FC = () => {
         periodTitle={periodTitle}
         anchorDate={anchorDate}
         showWeather={widgetShowWeather}
-        globalEdgeHideEnabled={generalConfig.edgeHideEnabled}
         isBound={isBound}
         hasSnappedNeighbor={hasSnappedNeighbor}
         onToggleSnapBind={handleToggleSnapBind}

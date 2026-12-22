@@ -37,7 +37,7 @@ export interface ClientContext {
   tasksEndpointMode: TasksEndpointMode;
 }
 
-const CLIENT_USER_AGENT = 'VikunjaDesktopWidget/0.3.3';
+const CLIENT_USER_AGENT = 'VikunjaDesktopWidget/0.3.4';
 
 async function rawRequest(
   ctx: Pick<ClientContext, 'serverUrl' | 'token' | 'allowInsecureCerts'>,

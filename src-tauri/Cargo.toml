@@ -1,6 +1,6 @@
 [package]
 name = "vikunja-desktop-widget"
-version = "0.3.4"
+version = "0.3.5"
 description = "Vikunja Windows Desktop Calendar & Todo Widget"
 authors = ["Vikunja Desktop Widget"]
 edition = "2021"

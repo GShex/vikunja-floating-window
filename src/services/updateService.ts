@@ -29,7 +29,7 @@ export interface UpdateStateSnapshot {
 }
 
 export const useUpdateStore = create<UpdateStateSnapshot>(() => ({
-  currentVersion: '0.3.4',
+  currentVersion: '0.3.5',
   checking: false,
   hasUpdate: false,
   latestVersion: null,
@@ -65,9 +65,9 @@ export function compareSemver(a: string, b: string): number {
 async function resolveCurrentVersion(): Promise<string> {
   try {
     const v = await getVersion();
-    return v.replace(/^v+/i, '') || '0.3.4';
+    return v.replace(/^v+/i, '') || '0.3.5';
   } catch {
-    return '0.3.4';
+    return '0.3.5';
   }
 }
 

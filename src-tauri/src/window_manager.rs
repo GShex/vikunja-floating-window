@@ -4,10 +4,11 @@ use crate::desktop_embed::{
     find_snapped_widget_cluster, get_primary_work_area_logical, get_widget_dock_state_snapshot,
     get_window_monitor_work_area_logical, is_foreground_owned_by,
     is_left_button_down_over_our_process, is_widget_busy_for_bounds, native_start_move_drag,
-    native_start_resize_drag, release_all_dock_topmost, set_native_interaction_config,
-    set_pinned_state, set_popover_bounds_atomic_on_main_thread, set_widget_accent_color,
-    set_widget_edge_hide, set_widget_edge_hide_only, set_widget_min_size, set_widget_popup_open,
-    set_widget_snap_group, set_window_visibility_controlled, DockStatePayload,
+    native_start_resize_drag, raise_popover_topmost_on_main_thread, release_all_dock_topmost,
+    set_native_interaction_config, set_pinned_state, set_popover_bounds_atomic_on_main_thread,
+    set_widget_accent_color, set_widget_edge_hide, set_widget_edge_hide_only, set_widget_min_size,
+    set_widget_popup_open, set_widget_snap_group, set_window_visibility_controlled,
+    show_popover_window_on_main_thread, unregister_popover_hwnd, DockStatePayload,
     EdgeHideSuppressMode, NativeInteractionConfig,
 };
 use serde::{Deserialize, Serialize};
@@ -28,25 +29,42 @@ pub const FILTER_WINDOW_LABEL: &str = "vikunja-filter-popover";
 pub const REMINDER_WINDOW_LABEL: &str = "vikunja-reminder-popup";
 
 static EDITOR_IDLE_SEQ: AtomicU64 = AtomicU64::new(0);
+static EDITOR_OPEN_SEQ: AtomicU64 = AtomicU64::new(0);
+static EDITOR_READY_SEQ: AtomicU64 = AtomicU64::new(0);
+static EDITOR_LOGICAL_VISIBLE: AtomicBool = AtomicBool::new(false);
+static EDITOR_WEBVIEW_MOUNTED: AtomicBool = AtomicBool::new(false);
 static FILTER_IDLE_SEQ: AtomicU64 = AtomicU64::new(0);
 static FILTER_OPEN_SEQ: AtomicU64 = AtomicU64::new(0);
 static FILTER_READY_SEQ: AtomicU64 = AtomicU64::new(0);
 static FILTER_LOGICAL_VISIBLE: AtomicBool = AtomicBool::new(false);
+static FILTER_WEBVIEW_MOUNTED: AtomicBool = AtomicBool::new(false);
+static REMINDER_WINDOW_SEQ: AtomicU64 = AtomicU64::new(0);
 const AUX_WINDOW_IDLE_RECLAIM_SECS: u64 = 30;
+
+fn should_release_idle_aux_windows(app: &AppHandle) -> bool {
+    app.state::<WindowManagerState>()
+        .layout
+        .lock()
+        .map(|g| g.general_config.release_idle_aux_windows)
+        .unwrap_or(false)
+}
 
 fn cancel_aux_window_reclaim(seq: &AtomicU64) {
     seq.fetch_add(1, Ordering::SeqCst);
 }
 
-fn schedule_aux_window_reclaim(
+fn schedule_aux_window_reclaim_if_enabled(
     app: AppHandle,
     label: &'static str,
     seq: &'static AtomicU64,
 ) {
+    if !should_release_idle_aux_windows(&app) {
+        return;
+    }
     let token = seq.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(AUX_WINDOW_IDLE_RECLAIM_SECS)).await;
-        if seq.load(Ordering::SeqCst) != token {
+        if seq.load(Ordering::SeqCst) != token || !should_release_idle_aux_windows(&app) {
             return;
         }
         if let Some(win) = app.get_webview_window(label) {
@@ -275,7 +293,7 @@ pub struct CustomThemePreset {
 }
 
 fn default_weather_provider() -> String {
-    "nmc".to_string()
+    "tencent".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,6 +311,16 @@ pub struct WeatherConfig {
     pub province_code: String,
     #[serde(default)]
     pub city_name: String,
+    #[serde(default)]
+    pub province_name: String,
+    #[serde(default)]
+    pub parent_city_name: String,
+    #[serde(default)]
+    pub district_short: String,
+    #[serde(default)]
+    pub latitude: Option<f64>,
+    #[serde(default)]
+    pub longitude: Option<f64>,
 }
 
 impl Default for WeatherConfig {
@@ -304,6 +332,11 @@ impl Default for WeatherConfig {
             station_code: String::new(),
             province_code: String::new(),
             city_name: String::new(),
+            province_name: String::new(),
+            parent_city_name: String::new(),
+            district_short: String::new(),
+            latitude: None,
+            longitude: None,
         }
     }
 }
@@ -483,6 +516,8 @@ pub struct GeneralConfig {
     pub project_color_sync_mode: String,
     #[serde(default)]
     pub show_common_festivals: bool,
+    #[serde(default)]
+    pub release_idle_aux_windows: bool,
     #[serde(default = "default_visible")]
     pub auto_check_updates: bool,
 }
@@ -507,6 +542,7 @@ impl Default for GeneralConfig {
             month_week_start_day: default_week_start_day(),
             project_color_sync_mode: default_project_color_sync_mode(),
             show_common_festivals: false,
+            release_idle_aux_windows: false,
             auto_check_updates: true,
         }
     }
@@ -631,6 +667,8 @@ pub struct EditorWindowPayload {
     pub anchor_right_x: f64,
     pub anchor_left_x: f64,
     pub anchor_y: f64,
+    #[serde(default)]
+    pub request_id: u64,
 }
 
 fn default_popover_kind() -> String {
@@ -1792,20 +1830,47 @@ pub fn update_general_config(app: AppHandle, general_config: GeneralConfig) -> R
             "one_way".to_string()
         },
         show_common_festivals: general_config.show_common_festivals,
+        release_idle_aux_windows: general_config.release_idle_aux_windows,
         auto_check_updates: general_config.auto_check_updates,
     };
+    let next_release_idle = sanitized.release_idle_aux_windows;
     set_native_interaction_config(sanitized.to_native_interaction());
 
     let state = app.state::<WindowManagerState>();
-    let ids: Vec<String> = {
+    let (ids, prev_release_idle): (Vec<String>, bool) = {
         let mut guard = state
             .layout
             .lock()
             .map_err(|_| "Layout mutex poisoned".to_string())?;
+        let prev_rel = guard.general_config.release_idle_aux_windows;
         guard.general_config = sanitized;
-        guard.widgets.iter().map(|w| w.id.clone()).collect()
+        (guard.widgets.iter().map(|w| w.id.clone()).collect(), prev_rel)
     };
     state.save_layout();
+    if !prev_release_idle && next_release_idle {
+        if app.get_webview_window(FILTER_WINDOW_LABEL).is_some()
+            && !FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+        {
+            schedule_aux_window_reclaim_if_enabled(
+                app.clone(),
+                FILTER_WINDOW_LABEL,
+                &FILTER_IDLE_SEQ,
+            );
+        }
+        if app.get_webview_window(EDITOR_WINDOW_LABEL).is_some()
+            && !EDITOR_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+        {
+            schedule_aux_window_reclaim_if_enabled(
+                app.clone(),
+                EDITOR_WINDOW_LABEL,
+                &EDITOR_IDLE_SEQ,
+            );
+        }
+    } else if prev_release_idle && !next_release_idle {
+        cancel_aux_window_reclaim(&FILTER_IDLE_SEQ);
+        cancel_aux_window_reclaim(&EDITOR_IDLE_SEQ);
+        prewarm_aux_windows(app.clone());
+    }
     for id in ids {
         evaluate_window_edge_dock(&app, &id);
     }
@@ -1979,19 +2044,47 @@ pub fn start_widget_resize(
     native_start_resize_drag(&win, &direction)
 }
 
-fn compute_editor_position(
+fn compute_editor_rect(
     app: &AppHandle,
     payload: &EditorWindowPayload,
     width: f64,
     height: f64,
-) -> (f64, f64) {
-    let mut bounds: Vec<(f64, f64, f64, f64)> = Vec::new();
+) -> (f64, f64, f64) {
+    let place_in_bounds = |work: (f64, f64, f64, f64)| -> (f64, f64) {
+        let (ml, mt, mr, mb) = work;
+        let x = if payload.anchor_right_x + width + 10.0 <= mr {
+            payload.anchor_right_x + 8.0
+        } else if payload.anchor_left_x - width - 10.0 >= ml {
+            payload.anchor_left_x - width - 8.0
+        } else {
+            let max_x = (mr - width - 12.0).max(ml + 12.0);
+            payload.anchor_right_x.clamp(ml + 12.0, max_x)
+        };
+        let max_y = (mb - height - 12.0).max(mt + 12.0);
+        let y = payload.anchor_y.clamp(mt + 12.0, max_y);
+        (x, y)
+    };
+
+    if let Some(src_win) = app.get_webview_window(&payload.source_widget_id) {
+        if let Some((wl, wt, wr, wb, sf)) = get_window_monitor_work_area_logical(&src_win) {
+            let (x, y) = place_in_bounds((wl, wt, wr, wb));
+            return (x, y, sf);
+        }
+    }
+
+    let mut bounds: Vec<(f64, f64, f64, f64, f64)> = Vec::new();
     if let Ok(list) = app.available_monitors() {
         for m in list {
             let s = m.scale_factor();
             let pos = m.position().to_logical::<f64>(s);
             let sz = m.size().to_logical::<f64>(s);
-            bounds.push((pos.x, pos.y, pos.x + sz.width, pos.y + sz.height));
+            bounds.push((
+                pos.x,
+                pos.y,
+                pos.x + sz.width,
+                pos.y + sz.height - 42.0,
+                s.max(1.0),
+            ));
         }
     }
     if bounds.is_empty() {
@@ -1999,83 +2092,67 @@ fn compute_editor_position(
             let s = m.scale_factor();
             let pos = m.position().to_logical::<f64>(s);
             let sz = m.size().to_logical::<f64>(s);
-            bounds.push((pos.x, pos.y, pos.x + sz.width, pos.y + sz.height));
+            bounds.push((
+                pos.x,
+                pos.y,
+                pos.x + sz.width,
+                pos.y + sz.height - 42.0,
+                s.max(1.0),
+            ));
         }
     }
 
-    let (ml, mt, mr, mb) = bounds
+    let (ml, mt, mr, mb, sf) = bounds
         .iter()
-        .find(|&&(l, t, r, b)| {
+        .find(|&&(l, t, r, b, _)| {
             payload.anchor_right_x >= l
                 && payload.anchor_right_x <= r
                 && payload.anchor_y >= t
-                && payload.anchor_y <= b
+                && payload.anchor_y <= b + 42.0
         })
         .copied()
         .or_else(|| bounds.first().copied())
-        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+        .unwrap_or((0.0, 0.0, 1920.0, 1038.0, 1.0));
 
-    let x = if payload.anchor_right_x + width + 10.0 <= mr {
-        payload.anchor_right_x + 8.0
-    } else if payload.anchor_left_x - width - 10.0 >= ml {
-        payload.anchor_left_x - width - 8.0
-    } else {
-        let max_x = (mr - width - 12.0).max(ml + 12.0);
-        payload.anchor_right_x.clamp(ml + 12.0, max_x)
-    };
-    let max_y = (mb - height - 42.0).max(mt + 12.0);
-    let y = payload.anchor_y.clamp(mt + 12.0, max_y);
-    (x, y)
+    let (x, y) = place_in_bounds((ml, mt, mr, mb));
+    (x, y, sf)
 }
 
-#[tauri::command]
-pub async fn open_task_editor(
-    app: AppHandle,
-    payload: EditorWindowPayload,
-) -> Result<(), String> {
-    cancel_aux_window_reclaim(&EDITOR_IDLE_SEQ);
-    let state = app.state::<WindowManagerState>();
-    set_widget_popup_open(&payload.source_widget_id, true);
-    if let Ok(mut guard) = state.editor_context.lock() {
-        *guard = Some(payload.clone());
-    }
-
-    let (ed_w, ed_h) = state
-        .layout
-        .lock()
-        .map(|g| (g.editor_width.max(320) as f64, g.editor_height.max(420) as f64))
-        .unwrap_or((400.0, 600.0));
-
-    let (pos_x, pos_y) = compute_editor_position(&app, &payload, ed_w, ed_h);
-
-    if let Some(existing) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
-        let _ = existing.set_size(Size::Logical(LogicalSize::new(ed_w, ed_h)));
-        let _ = existing.set_position(Position::Logical(LogicalPosition::new(pos_x, pos_y)));
-        let _ = existing.set_always_on_top(true);
-        let _ = app.emit("editor:open-target", &payload);
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(());
-    }
-
-    let win = WebviewWindowBuilder::new(
-        &app,
+fn build_task_editor_window(
+    app: &AppHandle,
+    pos_x: f64,
+    pos_y: f64,
+    ed_w: f64,
+    ed_h: f64,
+    sf: f64,
+) -> Result<WebviewWindow, String> {
+    let builder = WebviewWindowBuilder::new(
+        app,
         EDITOR_WINDOW_LABEL,
         WebviewUrl::App(format!("index.html?windowLabel={EDITOR_WINDOW_LABEL}").into()),
     )
     .title("编辑待办事项")
     .decorations(false)
     .transparent(true)
-    .background_color(tauri::window::Color(22, 26, 31, 255))
     .shadow(false)
     .skip_taskbar(true)
     .always_on_top(true)
     .resizable(true)
+    .focused(false)
+    .visible(false)
     .position(pos_x, pos_y)
     .inner_size(ed_w, ed_h)
-    .min_inner_size(320.0, 420.0)
-    .build()
-    .map_err(|e| format!("Failed to create task editor window: {e}"))?;
+    .min_inner_size(320.0, 420.0);
+
+    #[cfg(target_os = "windows")]
+    let builder = builder.no_redirection_bitmap(true);
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Failed to create task editor window: {e}"))?;
+
+    configure_popover_window_on_main_thread(&win);
+    set_popover_bounds_atomic_on_main_thread(&win, pos_x, pos_y, ed_w, ed_h, sf, false);
 
     #[cfg(target_os = "windows")]
     let hwnd_key = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
@@ -2111,25 +2188,161 @@ pub async fn open_task_editor(
             }
         }
         WindowEvent::Focused(false) => {
+            let blur_seq = EDITOR_OPEN_SEQ.load(Ordering::SeqCst);
             let app_c = app_ev.clone();
             let win_c = win_ev.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(90)).await;
+                if EDITOR_OPEN_SEQ.load(Ordering::SeqCst) != blur_seq
+                    || !EDITOR_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+                {
+                    return;
+                }
                 if !win_c.is_focused().unwrap_or(false) && !is_foreground_owned_by(hwnd_key) {
-                    let _ = win_c.hide();
-                    schedule_aux_window_reclaim(
-                        app_c.clone(),
-                        EDITOR_WINDOW_LABEL,
-                        &EDITOR_IDLE_SEQ,
-                    );
-                    let state = app_c.state::<WindowManagerState>();
-                    if let Some(ctx) = state.editor_context.lock().ok().and_then(|g| g.clone()) {
-                        set_widget_popup_open(&ctx.source_widget_id, false);
-                    }
+                    hide_task_editor_clean(&app_c);
                 }
             });
         }
+        WindowEvent::Destroyed => {
+            EDITOR_WEBVIEW_MOUNTED.store(false, Ordering::SeqCst);
+            unregister_popover_hwnd(hwnd_key);
+        }
         _ => {}
+    });
+
+    Ok(win)
+}
+
+fn hide_task_editor_clean(app: &AppHandle) {
+    if !EDITOR_LOGICAL_VISIBLE.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let hide_seq = EDITOR_OPEN_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let state = app.state::<WindowManagerState>();
+    if let Some(ctx) = state.editor_context.lock().ok().and_then(|g| g.clone()) {
+        set_widget_popup_open(&ctx.source_widget_id, false);
+    }
+    if let Some(win) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
+        if win.is_visible().unwrap_or(false) {
+            let _ = app.emit("editor:begin-hide", hide_seq);
+            let app_c = app.clone();
+            let win_c = win.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(260)).await;
+                if EDITOR_OPEN_SEQ.load(Ordering::SeqCst) == hide_seq
+                    && win_c.is_visible().unwrap_or(false)
+                {
+                    let _ = win_c.hide();
+                    schedule_aux_window_reclaim_if_enabled(
+                        app_c,
+                        EDITOR_WINDOW_LABEL,
+                        &EDITOR_IDLE_SEQ,
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[tauri::command]
+pub fn commit_task_editor_ready(app: AppHandle, request_id: u64) -> Result<bool, String> {
+    if EDITOR_OPEN_SEQ.load(Ordering::SeqCst) != request_id
+        || !EDITOR_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+    {
+        return Ok(false);
+    }
+    EDITOR_READY_SEQ.store(request_id, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
+        let was_visible = win.is_visible().unwrap_or(false);
+        show_popover_window_on_main_thread(&win, true);
+        return Ok(!was_visible);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+pub fn finalize_task_editor_hide(app: AppHandle, hide_seq: u64) {
+    if EDITOR_OPEN_SEQ.load(Ordering::SeqCst) != hide_seq {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
+        let _ = win.hide();
+        schedule_aux_window_reclaim_if_enabled(app, EDITOR_WINDOW_LABEL, &EDITOR_IDLE_SEQ);
+    }
+}
+
+#[tauri::command]
+pub async fn open_task_editor(
+    app: AppHandle,
+    mut payload: EditorWindowPayload,
+) -> Result<(), String> {
+    cancel_aux_window_reclaim(&EDITOR_IDLE_SEQ);
+    let request_id = EDITOR_OPEN_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    EDITOR_LOGICAL_VISIBLE.store(true, Ordering::SeqCst);
+    payload.request_id = request_id;
+
+    let state = app.state::<WindowManagerState>();
+    set_widget_popup_open(&payload.source_widget_id, true);
+    if let Ok(mut guard) = state.editor_context.lock() {
+        *guard = Some(payload.clone());
+    }
+
+    let (ed_w, ed_h) = state
+        .layout
+        .lock()
+        .map(|g| (g.editor_width.max(320) as f64, g.editor_height.max(420) as f64))
+        .unwrap_or((400.0, 600.0));
+
+    let (pos_x, pos_y, sf) = compute_editor_rect(&app, &payload, ed_w, ed_h);
+
+    if let Some(existing) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
+        let is_mounted = EDITOR_WEBVIEW_MOUNTED.load(Ordering::SeqCst);
+        set_popover_bounds_atomic_on_main_thread(&existing, pos_x, pos_y, ed_w, ed_h, sf, false);
+        if is_mounted {
+            let _ = app.emit("editor:open-target", &payload);
+            show_popover_window_on_main_thread(&existing, false);
+            let app_fb = app.clone();
+            let win_fb = existing.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(240)).await;
+                if EDITOR_OPEN_SEQ.load(Ordering::SeqCst) == request_id
+                    && EDITOR_READY_SEQ.load(Ordering::SeqCst) != request_id
+                    && EDITOR_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+                {
+                    show_popover_window_on_main_thread(&win_fb, true);
+                    let _ = app_fb.emit("editor:force-show", request_id);
+                }
+            });
+        } else {
+            let app_fb = app.clone();
+            let win_fb = existing.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                if EDITOR_OPEN_SEQ.load(Ordering::SeqCst) == request_id
+                    && EDITOR_READY_SEQ.load(Ordering::SeqCst) != request_id
+                    && EDITOR_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+                {
+                    show_popover_window_on_main_thread(&win_fb, true);
+                    let _ = app_fb.emit("editor:force-show", request_id);
+                }
+            });
+        }
+        return Ok(());
+    }
+
+    let win = build_task_editor_window(&app, pos_x, pos_y, ed_w, ed_h, sf)?;
+
+    let app_fb = app.clone();
+    let win_fb = win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        if EDITOR_OPEN_SEQ.load(Ordering::SeqCst) == request_id
+            && EDITOR_READY_SEQ.load(Ordering::SeqCst) != request_id
+            && EDITOR_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+        {
+            show_popover_window_on_main_thread(&win_fb, true);
+            let _ = app_fb.emit("editor:force-show", request_id);
+        }
     });
 
     Ok(())
@@ -2137,25 +2350,22 @@ pub async fn open_task_editor(
 
 #[tauri::command]
 pub fn get_editor_context(app: AppHandle) -> Option<EditorWindowPayload> {
+    EDITOR_WEBVIEW_MOUNTED.store(true, Ordering::SeqCst);
+    if !EDITOR_LOGICAL_VISIBLE.load(Ordering::SeqCst) {
+        return None;
+    }
     let state = app.state::<WindowManagerState>();
     state.editor_context.lock().ok().and_then(|g| g.clone())
 }
 
 #[tauri::command]
 pub fn close_task_editor(app: AppHandle) {
-    if let Some(win) = app.get_webview_window(EDITOR_WINDOW_LABEL) {
-        let _ = win.hide();
-        schedule_aux_window_reclaim(app.clone(), EDITOR_WINDOW_LABEL, &EDITOR_IDLE_SEQ);
-    }
-    let state = app.state::<WindowManagerState>();
-    if let Some(ctx) = state.editor_context.lock().ok().and_then(|g| g.clone()) {
-        set_widget_popup_open(&ctx.source_widget_id, false);
-    }
+    hide_task_editor_clean(&app);
 }
 
 fn initial_size_for_popover(payload: &FilterWindowPayload) -> (f64, f64) {
     match payload.kind.as_str() {
-        "weather" => (306.0, 520.0),
+        "weather" => (306.0, 580.0),
         "menu" => {
             if payload.is_compact_header {
                 (
@@ -2212,25 +2422,44 @@ fn compute_filter_rect_in_bounds(
     (x, y, width, height)
 }
 
-fn compute_filter_rect(
+fn compute_filter_rect_with_extra_bottom_in_bounds(
+    work_bounds: (f64, f64, f64, f64),
+    align: &str,
+    anchor_left_x: f64,
+    anchor_right_x: f64,
+    anchor_top_y: f64,
+    anchor_bottom_y: f64,
+    req_w: f64,
+    card_req_h: f64,
+    extra_bottom: f64,
+) -> (f64, f64, f64, f64, f64) {
+    let (_, _, _, wb) = work_bounds;
+    let (x, y, w, card_h) = compute_filter_rect_in_bounds(
+        work_bounds,
+        align,
+        anchor_left_x,
+        anchor_right_x,
+        anchor_top_y,
+        anchor_bottom_y,
+        req_w,
+        card_req_h,
+    );
+    let extra = if extra_bottom.is_finite() && extra_bottom > 0.0 {
+        let avail_below = (wb - 4.0 - (y + card_h)).max(0.0);
+        extra_bottom.clamp(0.0, 260.0).min(avail_below)
+    } else {
+        0.0
+    };
+    (x, y, w, card_h + extra, extra)
+}
+
+fn resolve_filter_work_bounds(
     app: &AppHandle,
     payload: &FilterWindowPayload,
-    req_w: f64,
-    req_h: f64,
 ) -> (f64, f64, f64, f64, f64) {
     if let Some(src_win) = app.get_webview_window(&payload.source_widget_id) {
         if let Some((wl, wt, wr, wb, sf)) = get_window_monitor_work_area_logical(&src_win) {
-            let (x, y, w, h) = compute_filter_rect_in_bounds(
-                (wl, wt, wr, wb),
-                &payload.align,
-                payload.anchor_left_x,
-                payload.anchor_right_x,
-                payload.anchor_top_y,
-                payload.anchor_bottom_y,
-                req_w,
-                req_h,
-            );
-            return (x, y, w, h, sf);
+            return (wl, wt, wr, wb, sf);
         }
     }
 
@@ -2264,7 +2493,7 @@ fn compute_filter_rect(
         }
     }
 
-    let (wl, wt, wr, wb, sf) = bounds
+    bounds
         .iter()
         .find(|&&(l, t, r, b, _)| {
             ((payload.anchor_right_x >= l && payload.anchor_right_x <= r)
@@ -2274,8 +2503,16 @@ fn compute_filter_rect(
         })
         .copied()
         .or_else(|| bounds.first().copied())
-        .unwrap_or((0.0, 0.0, 1920.0, 1036.0, 1.0));
+        .unwrap_or((0.0, 0.0, 1920.0, 1036.0, 1.0))
+}
 
+fn compute_filter_rect(
+    app: &AppHandle,
+    payload: &FilterWindowPayload,
+    req_w: f64,
+    req_h: f64,
+) -> (f64, f64, f64, f64, f64) {
+    let (wl, wt, wr, wb, sf) = resolve_filter_work_bounds(app, payload);
     let (x, y, w, h) = compute_filter_rect_in_bounds(
         (wl, wt, wr, wb),
         &payload.align,
@@ -2287,6 +2524,130 @@ fn compute_filter_rect(
         req_h,
     );
     (x, y, w, h, sf)
+}
+
+fn build_filter_popover_window(
+    app: &AppHandle,
+    pos_x: f64,
+    pos_y: f64,
+    fw: f64,
+    fh: f64,
+    sf: f64,
+) -> Result<WebviewWindow, String> {
+    let builder = WebviewWindowBuilder::new(
+        app,
+        FILTER_WINDOW_LABEL,
+        WebviewUrl::App(format!("index.html?windowLabel={FILTER_WINDOW_LABEL}").into()),
+    )
+    .title("项目过滤与视图选项")
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .resizable(false)
+    .focused(false)
+    .visible(false)
+    .position(pos_x, pos_y)
+    .inner_size(fw, fh);
+
+    #[cfg(target_os = "windows")]
+    let builder = builder.no_redirection_bitmap(true);
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Failed to create filter popover window: {e}"))?;
+
+    configure_popover_window_on_main_thread(&win);
+    set_popover_bounds_atomic_on_main_thread(&win, pos_x, pos_y, fw, fh, sf, false);
+
+    #[cfg(target_os = "windows")]
+    let hwnd_key = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(target_os = "windows"))]
+    let hwnd_key: isize = 0;
+
+    let app_ev = app.clone();
+    let win_ev = win.clone();
+    win.on_window_event(move |event| match event {
+        WindowEvent::Focused(false) => {
+            let blur_seq = FILTER_OPEN_SEQ.load(Ordering::SeqCst);
+            let app_c = app_ev.clone();
+            let win_c = win_ev.clone();
+            tauri::async_runtime::spawn(async move {
+                if is_left_button_down_over_our_process() {
+                    for _ in 0..20 {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                        if FILTER_OPEN_SEQ.load(Ordering::SeqCst) != blur_seq {
+                            return;
+                        }
+                        if !is_left_button_down_over_our_process() {
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(75)).await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(90)).await;
+                }
+
+                if FILTER_OPEN_SEQ.load(Ordering::SeqCst) != blur_seq
+                    || !FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                if !win_c.is_focused().unwrap_or(false) && !is_foreground_owned_by(hwnd_key) {
+                    hide_filter_popover_clean(&app_c, true);
+                }
+            });
+        }
+        WindowEvent::Destroyed => {
+            FILTER_WEBVIEW_MOUNTED.store(false, Ordering::SeqCst);
+            unregister_popover_hwnd(hwnd_key);
+        }
+        _ => {}
+    });
+
+    Ok(win)
+}
+
+pub fn prewarm_aux_windows(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        if should_release_idle_aux_windows(&app) {
+            return;
+        }
+        let sf = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.scale_factor().max(1.0))
+            .unwrap_or(1.0);
+        let (wl, wt) = get_primary_work_area_logical(sf)
+            .map(|(x, y, _, _)| (x, y))
+            .unwrap_or((0.0, 0.0));
+
+        if app.get_webview_window(FILTER_WINDOW_LABEL).is_none()
+            && !FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+        {
+            let _ = build_filter_popover_window(&app, wl + 20.0, wt + 20.0, 292.0, 532.0, sf);
+        }
+
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        if should_release_idle_aux_windows(&app) {
+            return;
+        }
+
+        if app.get_webview_window(EDITOR_WINDOW_LABEL).is_none()
+            && !EDITOR_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+        {
+            let (ed_w, ed_h) = app
+                .state::<WindowManagerState>()
+                .layout
+                .lock()
+                .map(|g| (g.editor_width.max(320) as f64, g.editor_height.max(420) as f64))
+                .unwrap_or((400.0, 600.0));
+            let _ = build_task_editor_window(&app, wl + 20.0, wt + 20.0, ed_w, ed_h, sf);
+        }
+    });
 }
 
 fn hide_filter_popover_clean(app: &AppHandle, record_auto_hidden: bool) {
@@ -2311,16 +2672,20 @@ fn hide_filter_popover_clean(app: &AppHandle, record_auto_hidden: bool) {
 
     if let Some(win) = app.get_webview_window(FILTER_WINDOW_LABEL) {
         if win.is_visible().unwrap_or(false) {
-            let _ = app.emit("filter:clear-for-hide", hide_seq);
+            let _ = app.emit("filter:begin-hide", hide_seq);
             let app_c = app.clone();
             let win_c = win.clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(45)).await;
+                tokio::time::sleep(Duration::from_millis(260)).await;
                 if FILTER_OPEN_SEQ.load(Ordering::SeqCst) == hide_seq
                     && win_c.is_visible().unwrap_or(false)
                 {
                     let _ = win_c.hide();
-                    schedule_aux_window_reclaim(app_c, FILTER_WINDOW_LABEL, &FILTER_IDLE_SEQ);
+                    schedule_aux_window_reclaim_if_enabled(
+                        app_c,
+                        FILTER_WINDOW_LABEL,
+                        &FILTER_IDLE_SEQ,
+                    );
                 }
             });
         }
@@ -2391,34 +2756,62 @@ pub async fn toggle_filter_popover(
 
     if let Some(existing) = app.get_webview_window(FILTER_WINDOW_LABEL) {
         let is_currently_visible = existing.is_visible().unwrap_or(false);
+        let is_mounted = FILTER_WEBVIEW_MOUNTED.load(Ordering::SeqCst);
         payload.request_id = request_id;
-        payload.bounds_prepared = !is_currently_visible;
+        payload.bounds_prepared = !(is_currently_visible && is_mounted);
         if let Ok(mut guard) = state.filter_context.lock() {
             *guard = Some(payload.clone());
         }
 
-        if is_currently_visible {
-            // 切换路径：先让前端渲染全透明空帧，再由 prepare_filter_popover_bounds 原子改位+改尺寸
+        if is_currently_visible && is_mounted {
+            // 切换路径：先确保位于最前，让前端渲染全透明空帧，再由 prepare_filter_popover_bounds 原子改位+改尺寸
+            raise_popover_topmost_on_main_thread(&existing);
             let _ = app.emit("filter:open-target", &payload);
-        } else {
+            let app_fb = app.clone();
+            let win_fb = existing.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(240)).await;
+                if FILTER_OPEN_SEQ.load(Ordering::SeqCst) == request_id
+                    && FILTER_READY_SEQ.load(Ordering::SeqCst) != request_id
+                    && FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+                {
+                    set_popover_bounds_atomic_on_main_thread(&win_fb, pos_x, pos_y, fw, fh, sf, true);
+                    let _ = app_fb.emit("filter:force-show", request_id);
+                }
+            });
+        } else if is_mounted {
             // 隐藏态重开：窗口上次关闭时已清屏为全透明，先在隐藏态原子落位，再 show 唤醒 WebView rAF
             set_popover_bounds_atomic_on_main_thread(&existing, pos_x, pos_y, fw, fh, sf, false);
             let _ = app.emit("filter:open-target", &payload);
-            let _ = existing.show();
+            show_popover_window_on_main_thread(&existing, false);
+            let app_fb = app.clone();
+            let win_fb = existing.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(240)).await;
+                if FILTER_OPEN_SEQ.load(Ordering::SeqCst) == request_id
+                    && FILTER_READY_SEQ.load(Ordering::SeqCst) != request_id
+                    && FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+                {
+                    set_popover_bounds_atomic_on_main_thread(&win_fb, pos_x, pos_y, fw, fh, sf, true);
+                    let _ = app_fb.emit("filter:force-show", request_id);
+                }
+            });
+        } else {
+            // 预热窗口尚未完成 React 挂载：先落位，前端挂载后通过 get_filter_context 拉取并触发显示
+            set_popover_bounds_atomic_on_main_thread(&existing, pos_x, pos_y, fw, fh, sf, false);
+            let app_fb = app.clone();
+            let win_fb = existing.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                if FILTER_OPEN_SEQ.load(Ordering::SeqCst) == request_id
+                    && FILTER_READY_SEQ.load(Ordering::SeqCst) != request_id
+                    && FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
+                {
+                    set_popover_bounds_atomic_on_main_thread(&win_fb, pos_x, pos_y, fw, fh, sf, true);
+                    let _ = app_fb.emit("filter:force-show", request_id);
+                }
+            });
         }
-
-        let app_fb = app.clone();
-        let win_fb = existing.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(240)).await;
-            if FILTER_OPEN_SEQ.load(Ordering::SeqCst) == request_id
-                && FILTER_READY_SEQ.load(Ordering::SeqCst) != request_id
-                && FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
-            {
-                set_popover_bounds_atomic_on_main_thread(&win_fb, pos_x, pos_y, fw, fh, sf, true);
-                let _ = app_fb.emit("filter:force-show", request_id);
-            }
-        });
         return Ok(());
     }
 
@@ -2428,66 +2821,7 @@ pub async fn toggle_filter_popover(
         *guard = Some(payload.clone());
     }
 
-    let win = WebviewWindowBuilder::new(
-        &app,
-        FILTER_WINDOW_LABEL,
-        WebviewUrl::App(format!("index.html?windowLabel={FILTER_WINDOW_LABEL}").into()),
-    )
-    .title("项目过滤与视图选项")
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .skip_taskbar(true)
-    .always_on_top(true)
-    .resizable(false)
-    .visible(false)
-    .position(pos_x, pos_y)
-    .inner_size(fw, fh)
-    .build()
-    .map_err(|e| format!("Failed to create filter popover window: {e}"))?;
-
-    configure_popover_window_on_main_thread(&win);
-    set_popover_bounds_atomic_on_main_thread(&win, pos_x, pos_y, fw, fh, sf, false);
-
-    #[cfg(target_os = "windows")]
-    let hwnd_key = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-    #[cfg(not(target_os = "windows"))]
-    let hwnd_key: isize = 0;
-
-    let app_ev = app.clone();
-    let win_ev = win.clone();
-    win.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
-            let blur_seq = FILTER_OPEN_SEQ.load(Ordering::SeqCst);
-            let app_c = app_ev.clone();
-            let win_c = win_ev.clone();
-            tauri::async_runtime::spawn(async move {
-                if is_left_button_down_over_our_process() {
-                    for _ in 0..20 {
-                        tokio::time::sleep(Duration::from_millis(15)).await;
-                        if FILTER_OPEN_SEQ.load(Ordering::SeqCst) != blur_seq {
-                            return;
-                        }
-                        if !is_left_button_down_over_our_process() {
-                            break;
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(75)).await;
-                } else {
-                    tokio::time::sleep(Duration::from_millis(90)).await;
-                }
-
-                if FILTER_OPEN_SEQ.load(Ordering::SeqCst) != blur_seq
-                    || !FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
-                {
-                    return;
-                }
-                if !win_c.is_focused().unwrap_or(false) && !is_foreground_owned_by(hwnd_key) {
-                    hide_filter_popover_clean(&app_c, true);
-                }
-            });
-        }
-    });
+    let win = build_filter_popover_window(&app, pos_x, pos_y, fw, fh, sf)?;
 
     let app_fb = app.clone();
     let win_fb = win.clone();
@@ -2593,7 +2927,7 @@ pub fn finalize_filter_popover_hide(app: AppHandle, hide_seq: u64) -> Result<(),
     }
     if let Some(win) = app.get_webview_window(FILTER_WINDOW_LABEL) {
         let _ = win.hide();
-        schedule_aux_window_reclaim(app, FILTER_WINDOW_LABEL, &FILTER_IDLE_SEQ);
+        schedule_aux_window_reclaim_if_enabled(app, FILTER_WINDOW_LABEL, &FILTER_IDLE_SEQ);
     }
     Ok(())
 }
@@ -2604,30 +2938,42 @@ pub fn resize_filter_popover(
     request_id: u64,
     kind: String,
     height: f64,
-) -> Result<(), String> {
+    extra_bottom: Option<f64>,
+) -> Result<f64, String> {
     if !height.is_finite() || height < 44.0 {
-        return Ok(());
+        return Ok(0.0);
     }
     if FILTER_OPEN_SEQ.load(Ordering::SeqCst) != request_id
         || !FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst)
     {
-        return Ok(());
+        return Ok(0.0);
     }
     let Some(win) = app.get_webview_window(FILTER_WINDOW_LABEL) else {
-        return Ok(());
+        return Ok(0.0);
     };
     if !win.is_visible().unwrap_or(false) {
-        return Ok(());
+        return Ok(0.0);
     }
     let state = app.state::<WindowManagerState>();
     let Some(ctx) = state.filter_context.lock().ok().and_then(|g| g.clone()) else {
-        return Ok(());
+        return Ok(0.0);
     };
     if ctx.request_id != request_id || ctx.kind != kind || ctx.kind == "filter" {
-        return Ok(());
+        return Ok(0.0);
     }
     let (req_w, _) = initial_size_for_popover(&ctx);
-    let (pos_x, pos_y, cw, ch, sf) = compute_filter_rect(&app, &ctx, req_w, height);
+    let (wl, wt, wr, wb, sf) = resolve_filter_work_bounds(&app, &ctx);
+    let (pos_x, pos_y, cw, ch, applied_extra) = compute_filter_rect_with_extra_bottom_in_bounds(
+        (wl, wt, wr, wb),
+        &ctx.align,
+        ctx.anchor_left_x,
+        ctx.anchor_right_x,
+        ctx.anchor_top_y,
+        ctx.anchor_bottom_y,
+        req_w,
+        height,
+        extra_bottom.unwrap_or(0.0),
+    );
 
     let scale = win.scale_factor().unwrap_or(sf);
     let needs_resize = win
@@ -2635,7 +2981,7 @@ pub fn resize_filter_popover(
         .ok()
         .map(|sz| {
             let cur = sz.to_logical::<f64>(scale);
-            (cur.width - cw).abs() > 1.5 || (cur.height - ch).abs() > 1.5
+            (cur.width - cw).abs() > 0.8 || (cur.height - ch).abs() > 0.8
         })
         .unwrap_or(true)
         || win
@@ -2643,18 +2989,22 @@ pub fn resize_filter_popover(
             .ok()
             .map(|pos| {
                 let cur = pos.to_logical::<f64>(scale);
-                (cur.x - pos_x).abs() > 1.5 || (cur.y - pos_y).abs() > 1.5
+                (cur.x - pos_x).abs() > 0.8 || (cur.y - pos_y).abs() > 0.8
             })
             .unwrap_or(true);
 
     if needs_resize {
         set_popover_bounds_atomic_on_main_thread(&win, pos_x, pos_y, cw, ch, sf, false);
     }
-    Ok(())
+    Ok(applied_extra)
 }
 
 #[tauri::command]
 pub fn get_filter_context(app: AppHandle) -> Option<FilterWindowPayload> {
+    FILTER_WEBVIEW_MOUNTED.store(true, Ordering::SeqCst);
+    if !FILTER_LOGICAL_VISIBLE.load(Ordering::SeqCst) {
+        return None;
+    }
     let state = app.state::<WindowManagerState>();
     state.filter_context.lock().ok().and_then(|g| g.clone())
 }
@@ -2753,15 +3103,17 @@ pub fn push_reminder_alerts(
     let (pw, ph) = reminder_popup_size(snapshot.len());
     let (pos_x, pos_y) = compute_reminder_popup_position(app, &popup_pos_pref, pw, ph);
 
+    REMINDER_WINDOW_SEQ.fetch_add(1, Ordering::SeqCst);
+
     if let Some(existing) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
         let _ = existing.set_size(Size::Logical(LogicalSize::new(pw, ph)));
         let _ = existing.set_position(Position::Logical(LogicalPosition::new(pos_x, pos_y)));
         let _ = app.emit("reminder:alerts-updated", &snapshot);
-        let _ = existing.show();
+        show_popover_window_on_main_thread(&existing, false);
         return Ok(());
     }
 
-    let win = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         REMINDER_WINDOW_LABEL,
         WebviewUrl::App(format!("index.html?windowLabel={REMINDER_WINDOW_LABEL}").into()),
@@ -2776,13 +3128,28 @@ pub fn push_reminder_alerts(
     .focused(false)
     .visible(false)
     .position(pos_x, pos_y)
-    .inner_size(pw, ph)
-    .build()
-    .map_err(|e| format!("Failed to create reminder popup window: {e}"))?;
+    .inner_size(pw, ph);
+
+    #[cfg(target_os = "windows")]
+    let builder = builder.no_redirection_bitmap(true);
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Failed to create reminder popup window: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let hwnd_key = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(target_os = "windows"))]
+    let hwnd_key: isize = 0;
+    win.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            unregister_popover_hwnd(hwnd_key);
+        }
+    });
 
     configure_popover_window_on_main_thread(&win);
     let _ = app.emit("reminder:alerts-updated", &snapshot);
-    let _ = win.show();
+    show_popover_window_on_main_thread(&win, false);
     Ok(())
 }
 
@@ -2820,11 +3187,33 @@ pub fn get_active_reminders(app: AppHandle) -> Vec<ReminderAlertPayload> {
         .unwrap_or_default()
 }
 
+fn request_close_reminder_window(app: &AppHandle) {
+    let close_seq = REMINDER_WINDOW_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(win) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
+        let _ = app.emit("reminder:begin-close", close_seq);
+        let win_c = win.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(560)).await;
+            if REMINDER_WINDOW_SEQ.load(Ordering::SeqCst) == close_seq {
+                let _ = win_c.close();
+            }
+        });
+    }
+}
+
+#[tauri::command]
+pub fn finalize_reminder_popup_close(app: AppHandle, close_seq: u64) {
+    if REMINDER_WINDOW_SEQ.load(Ordering::SeqCst) != close_seq {
+        return;
+    }
+    if let Some(win) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
+        let _ = win.close();
+    }
+}
+
 fn sync_or_close_reminder_window(app: &AppHandle, remaining: Vec<ReminderAlertPayload>) {
     if remaining.is_empty() {
-        if let Some(win) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
-            let _ = win.close();
-        }
+        request_close_reminder_window(app);
         return;
     }
 
@@ -2863,9 +3252,7 @@ pub fn clear_reminder_alerts(app: AppHandle) {
     if let Ok(mut guard) = state.active_reminders.lock() {
         guard.clear();
     };
-    if let Some(win) = app.get_webview_window(REMINDER_WINDOW_LABEL) {
-        let _ = win.close();
-    }
+    request_close_reminder_window(&app);
 }
 
 #[tauri::command]
@@ -2919,8 +3306,8 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_filter_rect_in_bounds, normalize_hhmm_or_default, GeneralConfig,
-        NotificationConfig,
+        compute_filter_rect_in_bounds, compute_filter_rect_with_extra_bottom_in_bounds,
+        normalize_hhmm_or_default, GeneralConfig, NotificationConfig,
     };
 
     #[test]
@@ -2954,6 +3341,20 @@ mod tests {
 
         let json = serde_json::to_string(&explicit).unwrap();
         assert!(json.contains(r#""monthWeekStartDay":"sunday""#));
+    }
+
+    #[test]
+    fn general_config_release_idle_aux_windows_defaults_false_and_roundtrips() {
+        let legacy: GeneralConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.release_idle_aux_windows);
+        assert!(!GeneralConfig::default().release_idle_aux_windows);
+
+        let explicit: GeneralConfig =
+            serde_json::from_str(r#"{"releaseIdleAuxWindows":true}"#).unwrap();
+        assert!(explicit.release_idle_aux_windows);
+
+        let json = serde_json::to_string(&explicit).unwrap();
+        assert!(json.contains(r#""releaseIdleAuxWindows":true"#));
     }
 
     #[test]
@@ -3002,6 +3403,36 @@ mod tests {
     }
 
     #[test]
+    fn weather_config_defaults_to_tencent_and_roundtrips_district_fields() {
+        use super::WeatherConfig;
+
+        let legacy: WeatherConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.provider, "tencent");
+        assert!(legacy.province_name.is_empty());
+        assert!(legacy.parent_city_name.is_empty());
+        assert!(legacy.district_short.is_empty());
+        assert!(legacy.latitude.is_none());
+        assert!(legacy.longitude.is_none());
+
+        let explicit: WeatherConfig = serde_json::from_str(
+            r#"{"enabled":true,"provider":"tencent","autoLocate":false,"stationCode":"101070606","cityName":"振兴区","provinceName":"辽宁省","parentCityName":"丹东市","districtShort":"振兴","latitude":40.103,"longitude":124.361}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit.provider, "tencent");
+        assert_eq!(explicit.city_name, "振兴区");
+        assert_eq!(explicit.province_name, "辽宁省");
+        assert_eq!(explicit.parent_city_name, "丹东市");
+        assert_eq!(explicit.district_short, "振兴");
+        assert_eq!(explicit.latitude, Some(40.103));
+        assert_eq!(explicit.longitude, Some(124.361));
+
+        let json = serde_json::to_string(&explicit).unwrap();
+        assert!(json.contains(r#""provinceName":"辽宁省""#));
+        assert!(json.contains(r#""parentCityName":"丹东市""#));
+        assert!(json.contains(r#""districtShort":"振兴""#));
+    }
+
+    #[test]
     fn filter_popover_rect_preserves_full_height_and_shifts_within_work_area() {
         // 1) 在底部附近打开（下方不足 532px、上方足够）：上翻至按钮上方并保持完整 532px 高度
         let work = (0.0, 0.0, 1920.0, 1032.0);
@@ -3036,5 +3467,30 @@ mod tests {
         assert_eq!(sh, 532.0);
         assert_eq!(sx, 1240.0 - 292.0);
         assert_eq!(sy, 760.0 - 532.0 - 8.0);
+    }
+
+    #[test]
+    fn filter_popover_extra_bottom_keeps_card_position_and_clamps_to_work_area() {
+        let work = (0.0, 0.0, 1920.0, 1032.0);
+        // 1) 下方空间充足：x/y/w 不变，总高度精确增加 extra_bottom
+        let (bx, by, bw, bh) =
+            compute_filter_rect_in_bounds(work, "right", 1400.0, 1600.0, 100.0, 132.0, 306.0, 580.0);
+        let (ex, ey, ew, eh, applied) = compute_filter_rect_with_extra_bottom_in_bounds(
+            work, "right", 1400.0, 1600.0, 100.0, 132.0, 306.0, 580.0, 200.0,
+        );
+        assert_eq!((ex, ey, ew), (bx, by, bw));
+        assert_eq!(applied, 200.0);
+        assert_eq!(eh, bh + 200.0);
+
+        // 2) 下方剩余空间不足：保持卡片 y 不上移，透明延伸高度截断至工作区底边 - 4px
+        let (nx, ny, nw, nh) =
+            compute_filter_rect_in_bounds(work, "right", 1400.0, 1600.0, 300.0, 332.0, 306.0, 580.0);
+        let (cx, cy, cw, ch, clamped_extra) = compute_filter_rect_with_extra_bottom_in_bounds(
+            work, "right", 1400.0, 1600.0, 300.0, 332.0, 306.0, 580.0, 220.0,
+        );
+        let expected_extra = 1032.0 - 4.0 - (ny + nh);
+        assert_eq!((cx, cy, cw), (nx, ny, nw));
+        assert_eq!(clamped_extra, expected_extra);
+        assert_eq!(ch, nh + expected_extra);
     }
 }

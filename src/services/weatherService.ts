@@ -20,6 +20,13 @@ import {
   WeatherConfig,
   WeatherProviderId,
 } from '../types/widget';
+import {
+  findChinaLocationByConfig,
+  findChinaLocationByGeo,
+  normalizeTencentCity,
+  normalizeTencentProvince,
+  stripAdminSuffix,
+} from '../utils/chinaLocations';
 
 export interface WeatherProviderPreset {
   id: WeatherProviderId;
@@ -27,6 +34,7 @@ export interface WeatherProviderPreset {
 }
 
 export const WEATHER_PROVIDER_PRESETS: WeatherProviderPreset[] = [
+  { id: 'tencent', name: '腾讯天气' },
   { id: 'nmc', name: '中央气象台' },
   { id: 'itboy', name: '中国天气网镜像 (CDN)' },
   { id: 'meizu', name: '魅族天气' },
@@ -352,24 +360,236 @@ async function resolveChinaWeatherCityCode9(cityName: string): Promise<string> {
   return '101010100';
 }
 
+function formatWindPower(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (/^\d+(?:-\d+)?$/.test(s)) return `${s}级`;
+  return s;
+}
+
+async function fetchFromTencent(config: WeatherConfig): Promise<WeatherSnapshot> {
+  let provinceRaw = '';
+  let parentCityRaw = '';
+  let displayCity = config.cityName.trim() || '北京市';
+  let displayProvince = '';
+  let stationCode = config.stationCode || '';
+  const countyCandidates: string[] = [];
+
+  if (config.autoLocate) {
+    let geoCity = '';
+    let geoProv = '';
+    try {
+      const pos = await fetchNmcPosition();
+      geoCity = pos.city;
+      geoProv = pos.province;
+      stationCode = pos.code;
+    } catch {
+      const ipLoc = await fetchIpApiLocation();
+      geoCity = ipLoc.cityName;
+      geoProv = ipLoc.province;
+    }
+    const matched = findChinaLocationByGeo(geoProv, geoCity);
+    if (matched) {
+      provinceRaw = matched.province;
+      parentCityRaw = matched.city;
+      displayCity = matched.displayName;
+      displayProvince = matched.province;
+      stationCode = stationCode || matched.code9;
+    } else {
+      provinceRaw = geoProv;
+      parentCityRaw = geoCity;
+      displayCity = geoCity || '北京市';
+      displayProvince = geoProv;
+    }
+    countyCandidates.push('');
+  } else {
+    const matched = findChinaLocationByConfig(config);
+    provinceRaw = (config.provinceName || matched?.province || '').trim();
+    parentCityRaw = (config.parentCityName || matched?.city || config.cityName || '').trim();
+    displayCity = (matched?.displayName || config.cityName || '北京市').trim();
+    displayProvince = provinceRaw;
+    stationCode = config.stationCode || matched?.code9 || '';
+
+    const isDistrict = matched
+      ? !matched.isCity
+      : Boolean(config.districtShort?.trim()) ||
+        (Boolean(parentCityRaw) &&
+          stripAdminSuffix(displayCity) !== stripAdminSuffix(parentCityRaw));
+
+    if (isDistrict) {
+      const dShort = (config.districtShort || matched?.shortName || '').trim();
+      for (const cand of [dShort, displayCity, stripAdminSuffix(displayCity), '']) {
+        if (!countyCandidates.includes(cand)) {
+          countyCandidates.push(cand);
+        }
+      }
+    } else {
+      countyCandidates.push('');
+    }
+  }
+
+  const provParam = normalizeTencentProvince(provinceRaw);
+  const cityParam = normalizeTencentCity(parentCityRaw || displayCity);
+  if (!provParam || !cityParam) {
+    throw new Error('腾讯天气缺少省市信息');
+  }
+
+  let data: any = null;
+  let lastErr: unknown = null;
+  for (const county of countyCandidates) {
+    try {
+      const url =
+        `https://wis.qq.com/weather/common?source=pc&weather_type=observe%7Cforecast_24h%7Calarm` +
+        `&province=${encodeURIComponent(provParam)}` +
+        `&city=${encodeURIComponent(cityParam)}` +
+        `&county=${encodeURIComponent(county)}`;
+      const resp = await fetch(url, {
+        method: 'GET',
+        connectTimeout: 8000,
+        headers: {
+          Origin: '',
+          Referer: 'https://tianqi.qq.com/',
+        },
+      });
+      if (!resp.ok) {
+        lastErr = new Error(`腾讯天气 HTTP ${resp.status}`);
+        continue;
+      }
+      const json = await resp.json();
+      const d = json?.data;
+      const hasObserve =
+        d?.observe && String(d.observe.degree ?? '').trim() !== '';
+      const hasForecast =
+        d?.forecast_24h &&
+        typeof d.forecast_24h === 'object' &&
+        Object.values(d.forecast_24h).some(
+          (item: any) => typeof item?.time === 'string' && item.time.length >= 10,
+        );
+      if (json?.status === 200 && (hasObserve || hasForecast)) {
+        data = d;
+        break;
+      }
+      lastErr = new Error(json?.message || '腾讯天气未返回有效数据');
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!data) {
+    throw lastErr instanceof Error ? lastErr : new Error('腾讯天气获取失败');
+  }
+
+  const obs = data.observe || {};
+  const fcObj = data.forecast_24h && typeof data.forecast_24h === 'object' ? data.forecast_24h : {};
+  const forecasts: Record<string, DayWeatherForecast> = {};
+
+  for (const item of Object.values(fcObj) as any[]) {
+    const dk = typeof item?.time === 'string' ? item.time.slice(0, 10) : '';
+    if (!dk) continue;
+    const dayText = String(item.day_weather || item.day_weather_short || '').trim() || '晴';
+    const nightText = String(item.night_weather || item.night_weather_short || dayText).trim() || dayText;
+    const text = dayText !== nightText ? `${dayText}转${nightText}` : dayText;
+    const lowTemp = parseSignedTemp(item.min_degree);
+    const highTemp = parseSignedTemp(item.max_degree);
+    forecasts[dk] = {
+      dateKey: dk,
+      text,
+      dayText,
+      nightText,
+      lowTemp,
+      highTemp,
+    };
+  }
+
+  let alertText = '';
+  if (data.alarm && typeof data.alarm === 'object') {
+    const alarms = Object.values(data.alarm) as any[];
+    const first = alarms.find((a) => a && (a.type_name || a.detail));
+    if (first) {
+      const label = [first.type_name, first.level_name ? `${first.level_name}预警` : '']
+        .filter(Boolean)
+        .join('');
+      alertText = String(first.detail || label || '').trim();
+    }
+  }
+
+  const todayKey = dayjs().format('YYYY-MM-DD');
+  const todayFc = forecasts[todayKey];
+  const liveTemp = parseSignedTemp(obs.degree);
+  const liveText = String(obs.weather || obs.weather_short || todayFc?.dayText || '晴').trim();
+  const humidity = parseSignedTemp(obs.humidity);
+
+  return {
+    provider: 'tencent',
+    cityName: displayCity,
+    province: displayProvince,
+    stationCode,
+    liveTemp,
+    liveText,
+    feelsLike: null,
+    humidity,
+    windDirect: String(obs.wind_direction_name || '').trim(),
+    windPower: formatWindPower(obs.wind_power),
+    alertText,
+    sourceName: '腾讯天气',
+    updatedAt: new Date().toISOString(),
+    forecasts,
+  };
+}
+
 async function fetchFromNmc(config: WeatherConfig): Promise<WeatherSnapshot> {
+  const manualMatched = !config.autoLocate ? findChinaLocationByConfig(config) : null;
   let stationCode = config.stationCode;
-  let cityName = config.cityName;
-  let province = '';
+  let displayCity = (manualMatched?.displayName || config.cityName || '').trim();
+  let province = config.provinceName || '';
 
   if (config.autoLocate) {
     const pos = await fetchNmcPosition();
     stationCode = pos.code;
-    cityName = pos.city || cityName;
+    const geoMatched = findChinaLocationByGeo(pos.province, pos.city);
+    displayCity = geoMatched?.displayName || pos.city || displayCity;
     province = pos.province;
-  } else if (!stationCode) {
-    if (cityName.trim()) {
-      throw new Error('当前手动城市未提供中央气象台站点编号，切换备用源');
+  } else if (!stationCode || /^\d{9}$/.test(stationCode)) {
+    const matched = manualMatched;
+    const provHint = stripAdminSuffix(config.provinceName || matched?.province || '');
+    const parentHint = stripAdminSuffix(config.parentCityName || matched?.city || '');
+    const districtHint = stripAdminSuffix(
+      config.districtShort || (matched && !matched.isCity ? matched.shortName : '') || displayCity,
+    );
+    let resolvedCode = '';
+    try {
+      const provs = await fetchWeatherProvinces();
+      const matchedProv = provs.find(
+        (p) => provHint && (stripAdminSuffix(p.name) === provHint || p.name.includes(provHint)),
+      );
+      if (matchedProv) {
+        const list = await fetchWeatherCitiesByProvince(matchedProv.code);
+        const byDistrict = list.find(
+          (c) => districtHint && stripAdminSuffix(c.city) === districtHint,
+        );
+        const byParent = list.find(
+          (c) => parentHint && stripAdminSuffix(c.city) === parentHint,
+        );
+        const hit = byDistrict || byParent;
+        if (hit) {
+          resolvedCode = hit.code;
+          province = hit.province || province;
+        }
+      }
+    } catch {
+      // fall through
     }
-    const pos = await fetchNmcPosition();
-    stationCode = pos.code;
-    cityName = pos.city || cityName;
-    province = pos.province;
+    if (resolvedCode) {
+      stationCode = resolvedCode;
+    } else if (displayCity) {
+      throw new Error('当前手动城市未提供中央气象台站点编号，切换备用源');
+    } else {
+      const pos = await fetchNmcPosition();
+      stationCode = pos.code;
+      const geoMatched = findChinaLocationByGeo(pos.province, pos.city);
+      displayCity = geoMatched?.displayName || pos.city || displayCity;
+      province = pos.province;
+    }
   }
 
   const resp = await fetch(
@@ -444,9 +664,9 @@ async function fetchFromNmc(config: WeatherConfig): Promise<WeatherSnapshot> {
 
   return {
     provider: 'nmc',
-    cityName: cleanNmcText(station.city) || cityName || '北京',
+    cityName: displayCity || cleanNmcText(station.city) || '北京市',
     province: cleanNmcText(station.province) || province,
-    stationCode: cleanNmcText(station.code) || stationCode,
+    stationCode: config.stationCode || cleanNmcText(station.code) || stationCode,
     liveTemp,
     liveText,
     feelsLike: cleanNmcTemp(realWeather.feelst),
@@ -460,21 +680,68 @@ async function fetchFromNmc(config: WeatherConfig): Promise<WeatherSnapshot> {
   };
 }
 
+async function resolveCode9Candidates(config: WeatherConfig, fallbackName: string): Promise<string[]> {
+  const candidates: string[] = [];
+  const pushUnique = (code?: string) => {
+    const c = (code || '').trim();
+    if (/^\d{9}$/.test(c) && !candidates.includes(c)) {
+      candidates.push(c);
+    }
+  };
+
+  const matched = !config.autoLocate ? findChinaLocationByConfig(config) : null;
+  if (!config.autoLocate) {
+    pushUnique(config.stationCode);
+    pushUnique(matched?.code9);
+    pushUnique(matched?.parentCode9);
+  }
+  const searchName =
+    config.parentCityName?.trim() || matched?.city || fallbackName || config.cityName.trim();
+  if (searchName) {
+    pushUnique(await resolveChinaWeatherCityCode9(searchName));
+  }
+  if (fallbackName && fallbackName !== searchName) {
+    pushUnique(await resolveChinaWeatherCityCode9(fallbackName));
+  }
+  if (candidates.length === 0) {
+    candidates.push('101010100');
+  }
+  return candidates;
+}
+
 async function fetchFromItboy(config: WeatherConfig): Promise<WeatherSnapshot> {
   const loc = await resolveCityAndCoords(config);
-  const code9 = await resolveChinaWeatherCityCode9(loc.cityName);
+  const candidates = await resolveCode9Candidates(config, loc.cityName);
 
-  const resp = await fetch(
-    `http://t.weather.itboy.net/api/weather/city/${encodeURIComponent(code9)}`,
-    {
-      method: 'GET',
-      connectTimeout: 8000,
-    },
-  );
-  if (!resp.ok) throw new Error(`中国天气网镜像 HTTP ${resp.status}`);
-  const json = await resp.json();
-  if (json?.status !== 200 || !json?.data) {
-    throw new Error(json?.message || '中国天气网镜像返回异常');
+  let json: any = null;
+  let usedCode = candidates[0];
+  let lastErr: unknown = null;
+  for (const code9 of candidates) {
+    try {
+      const resp = await fetch(
+        `http://t.weather.itboy.net/api/weather/city/${encodeURIComponent(code9)}`,
+        {
+          method: 'GET',
+          connectTimeout: 8000,
+        },
+      );
+      if (!resp.ok) {
+        lastErr = new Error(`中国天气网镜像 HTTP ${resp.status}`);
+        continue;
+      }
+      const parsed = await resp.json();
+      if (parsed?.status === 200 && parsed?.data) {
+        json = parsed;
+        usedCode = code9;
+        break;
+      }
+      lastErr = new Error(parsed?.message || '中国天气网镜像返回异常');
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (!json) {
+    throw lastErr instanceof Error ? lastErr : new Error('中国天气网镜像返回异常');
   }
 
   const d = json.data;
@@ -501,13 +768,22 @@ async function fetchFromItboy(config: WeatherConfig): Promise<WeatherSnapshot> {
   const todayItem = fcList.find((x) => x?.ymd === todayKey) || fcList[0];
   const liveNum = Number(d.wendu);
   const shiduNum = parseInt(String(d.shidu || ''), 10);
+  const manualMatched = !config.autoLocate ? findChinaLocationByConfig(config) : null;
+  const autoRawCity = String(json?.cityInfo?.city || loc.cityName || '').trim();
+  const autoMatched = config.autoLocate
+    ? findChinaLocationByGeo(String(json?.cityInfo?.parent || loc.province || ''), autoRawCity)
+    : null;
 
   return {
     provider: 'itboy',
     cityName:
-      String(json?.cityInfo?.city || loc.cityName || '北京').replace(/市$/, '') || '北京',
-    province: String(json?.cityInfo?.parent || loc.province || ''),
-    stationCode: loc.stationCode || code9,
+      manualMatched?.displayName ||
+      (!config.autoLocate && config.cityName.trim()) ||
+      autoMatched?.displayName ||
+      autoRawCity ||
+      '北京市',
+    province: config.provinceName || String(json?.cityInfo?.parent || loc.province || ''),
+    stationCode: loc.stationCode || usedCode,
     liveTemp: Number.isFinite(liveNum) ? Math.round(liveNum) : null,
     liveText: String(todayItem?.type || '晴'),
     feelsLike: null,
@@ -523,20 +799,38 @@ async function fetchFromItboy(config: WeatherConfig): Promise<WeatherSnapshot> {
 
 async function fetchFromMeizu(config: WeatherConfig): Promise<WeatherSnapshot> {
   const loc = await resolveCityAndCoords(config);
-  const code9 = await resolveChinaWeatherCityCode9(loc.cityName);
+  const candidates = await resolveCode9Candidates(config, loc.cityName);
 
-  const resp = await fetch(
-    `http://aider.meizu.com/app/weather/listWeather?cityIds=${encodeURIComponent(code9)}`,
-    {
-      method: 'GET',
-      connectTimeout: 8000,
-    },
-  );
-  if (!resp.ok) throw new Error(`魅族天气 HTTP ${resp.status}`);
-  const json = await resp.json();
-  const v = json?.value?.[0];
+  let v: any = null;
+  let usedCode = candidates[0];
+  let lastErr: unknown = null;
+  for (const code9 of candidates) {
+    try {
+      const resp = await fetch(
+        `http://aider.meizu.com/app/weather/listWeather?cityIds=${encodeURIComponent(code9)}`,
+        {
+          method: 'GET',
+          connectTimeout: 8000,
+        },
+      );
+      if (!resp.ok) {
+        lastErr = new Error(`魅族天气 HTTP ${resp.status}`);
+        continue;
+      }
+      const json = await resp.json();
+      const first = json?.value?.[0];
+      if (first) {
+        v = first;
+        usedCode = code9;
+        break;
+      }
+      lastErr = new Error('魅族天气未返回城市数据');
+    } catch (err) {
+      lastErr = err;
+    }
+  }
   if (!v) {
-    throw new Error('魅族天气未返回城市数据');
+    throw lastErr instanceof Error ? lastErr : new Error('魅族天气未返回城市数据');
   }
 
   const weathers: any[] = Array.isArray(v.weathers) ? v.weathers : [];
@@ -565,12 +859,22 @@ async function fetchFromMeizu(config: WeatherConfig): Promise<WeatherSnapshot> {
   const feelsLike = parseSignedTemp(rt.sendibleTemp);
   const humidity = parseSignedTemp(rt.sD);
   const alarm = v.alarms?.[0]?.alarmDesc || '';
+  const manualMatched = !config.autoLocate ? findChinaLocationByConfig(config) : null;
+  const autoRawCity = String(v.city || loc.cityName || '').trim();
+  const autoMatched = config.autoLocate
+    ? findChinaLocationByGeo(String(v.provinceName || loc.province || ''), autoRawCity)
+    : null;
 
   return {
     provider: 'meizu',
-    cityName: String(v.city || loc.cityName || '北京').replace(/市$/, '') || '北京',
-    province: String(v.provinceName || loc.province || ''),
-    stationCode: loc.stationCode || code9,
+    cityName:
+      manualMatched?.displayName ||
+      (!config.autoLocate && config.cityName.trim()) ||
+      autoMatched?.displayName ||
+      autoRawCity ||
+      '北京市',
+    province: config.provinceName || String(v.provinceName || loc.province || ''),
+    stationCode: loc.stationCode || usedCode,
     liveTemp,
     liveText: String(rt.weather || weathers[0]?.weather || '晴'),
     feelsLike,
@@ -598,10 +902,11 @@ function wmoCodeToText(code: number): string {
 }
 
 async function fetchFromOpenMeteo(config: WeatherConfig): Promise<WeatherSnapshot> {
+  const manualMatched = !config.autoLocate ? findChinaLocationByConfig(config) : null;
   let lat = 39.9042;
   let lon = 116.4074;
-  let resolvedCity = config.cityName.trim() || '北京';
-  let resolvedProvince = '';
+  let resolvedCity = config.cityName.trim() || '北京市';
+  let resolvedProvince = config.provinceName || '';
   let resolvedByCoords = false;
 
   if (config.autoLocate) {
@@ -623,6 +928,22 @@ async function fetchFromOpenMeteo(config: WeatherConfig): Promise<WeatherSnapsho
         // ignore
       }
     }
+  } else if (
+    config.latitude !== null &&
+    config.latitude !== undefined &&
+    config.longitude !== null &&
+    config.longitude !== undefined &&
+    Number.isFinite(Number(config.latitude)) &&
+    Number.isFinite(Number(config.longitude))
+  ) {
+    lat = Number(config.latitude);
+    lon = Number(config.longitude);
+    resolvedByCoords = true;
+  } else if (manualMatched) {
+    lat = manualMatched.lat;
+    lon = manualMatched.lon;
+    resolvedProvince = resolvedProvince || manualMatched.province;
+    resolvedByCoords = true;
   }
 
   if (!resolvedByCoords && resolvedCity) {
@@ -639,7 +960,9 @@ async function fetchFromOpenMeteo(config: WeatherConfig): Promise<WeatherSnapsho
           if (first) {
             lat = first.latitude;
             lon = first.longitude;
-            resolvedCity = first.name || resolvedCity;
+            if (config.autoLocate) {
+              resolvedCity = first.name || resolvedCity;
+            }
             break;
           }
         }
@@ -676,7 +999,14 @@ async function fetchFromOpenMeteo(config: WeatherConfig): Promise<WeatherSnapsho
 
   return {
     provider: 'open_meteo',
-    cityName: resolvedCity.replace(/市$/, '') || '北京',
+    cityName:
+      manualMatched?.displayName ||
+      (!config.autoLocate && config.cityName.trim()) ||
+      (config.autoLocate
+        ? findChinaLocationByGeo(resolvedProvince, resolvedCity)?.displayName
+        : undefined) ||
+      resolvedCity ||
+      '北京市',
     province: resolvedProvince,
     stationCode: config.stationCode || '',
     liveTemp: Number.isFinite(data?.current?.temperature_2m)
@@ -705,6 +1035,8 @@ async function fetchByProvider(
   config: WeatherConfig,
 ): Promise<WeatherSnapshot> {
   switch (provider) {
+    case 'tencent':
+      return fetchFromTencent(config);
     case 'itboy':
       return fetchFromItboy(config);
     case 'meizu':
@@ -727,11 +1059,15 @@ export function setLiveWeatherConfig(config: WeatherConfig): void {
 
 function sameManualCity(existing: WeatherSnapshot, config: WeatherConfig): boolean {
   if (config.autoLocate) return true;
-  if (config.stationCode && existing.stationCode && existing.stationCode === config.stationCode) {
-    return true;
+  const matched = findChinaLocationByConfig(config);
+  const targetCity = (matched?.displayName || config.cityName).trim();
+  const curCity = existing.cityName.trim();
+  if (targetCity && curCity && targetCity !== curCity) {
+    return false;
   }
-  const targetCity = config.cityName.trim().replace(/市$/, '');
-  const curCity = existing.cityName.trim().replace(/市$/, '');
+  if (config.stationCode && existing.stationCode && existing.stationCode !== config.stationCode) {
+    return false;
+  }
   if (targetCity && curCity) {
     return targetCity === curCity;
   }
@@ -748,7 +1084,7 @@ export async function refreshWeather(
   if (!effectiveConfig.enabled) return null;
   if (!force && inFlightWeatherPromise) return inFlightWeatherPromise;
 
-  const chosen: WeatherProviderId = effectiveConfig.provider || 'nmc';
+  const chosen: WeatherProviderId = effectiveConfig.provider || 'tencent';
   const existing = useWeatherStore.getState().weather;
   if (!force && existing) {
     const ageMs = Date.now() - new Date(existing.updatedAt).getTime();
@@ -764,7 +1100,7 @@ export async function refreshWeather(
   const runPromise = (async () => {
     try {
       const order: WeatherProviderId[] = Array.from(
-        new Set<WeatherProviderId>([chosen, 'nmc', 'itboy', 'meizu', 'open_meteo']),
+        new Set<WeatherProviderId>([chosen, 'tencent', 'nmc', 'itboy', 'meizu', 'open_meteo']),
       );
       let snapshot: WeatherSnapshot | null = null;
       let lastErr: unknown = null;

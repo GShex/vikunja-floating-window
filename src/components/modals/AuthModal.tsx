@@ -15,6 +15,7 @@ import {
   verifyApiToken,
 } from '../../services/vikunjaClient';
 import { syncNow, updateSyncIntervalSec, useSyncStore } from '../../services/syncEngine';
+import { CustomSelect } from '../common/CustomSelect';
 
 interface AuthModalProps {
   onSuccess?: () => void;
@@ -397,21 +398,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess }) => {
               <Clock className="h-4 w-4 accent-text" />
               <span className="font-medium text-slate-200">自动同步间隔</span>
             </div>
-            <select
-              value={syncIntervalSec}
-              onChange={(e) => {
-                const val = Number(e.target.value);
+            <CustomSelect
+              align="end"
+              value={String(syncIntervalSec)}
+              options={[
+                { value: '15', label: '15 秒' },
+                { value: '30', label: '30 秒' },
+                { value: '60', label: '1 分钟' },
+                { value: '300', label: '5 分钟' },
+                { value: '900', label: '15 分钟' },
+              ]}
+              onChange={(next) => {
+                const val = Number(next);
                 setSyncIntervalSec(val);
                 updateSyncIntervalSec(val).catch(console.error);
               }}
-              className="rounded-md border border-white/15 bg-slate-900/90 px-2 py-1 text-[11px] text-slate-100 outline-none"
-            >
-              <option value={15}>15 秒</option>
-              <option value={30}>30 秒</option>
-              <option value={60}>1 分钟</option>
-              <option value={300}>5 分钟</option>
-              <option value={900}>15 分钟</option>
-            </select>
+              className="w-24"
+            />
           </div>
           <div className="flex items-center justify-between text-[10px] text-slate-400">
             <span>本地更改即时同步</span>

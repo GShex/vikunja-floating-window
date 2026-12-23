@@ -43,19 +43,19 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
     EndDeferWindowPos, EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetClassNameW,
-    GetCursorPos, GetForegroundWindow, GetParent, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, RegisterClassW,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    WindowFromPoint, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE,
-    GWLP_HWNDPARENT, GW_OWNER, HICON, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
-    IDC_ARROW, MA_NOACTIVATE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOWPOS, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
-    WM_MOUSEACTIVATE, WM_MOVING, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
-    WM_WINDOWPOSCHANGING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
-    WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    GetCursorPos, GetForegroundWindow, GetParent, GetTopWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    LoadCursorW, RegisterClassW, SendMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    UpdateLayeredWindow, WindowFromPoint, CS_HREDRAW, CS_VREDRAW, GA_ROOT, GA_ROOTOWNER,
+    GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GW_HWNDNEXT, GW_OWNER, HICON, HWND_BOTTOM,
+    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SC_MAXIMIZE, SC_MINIMIZE,
+    SC_MOVE, SC_SIZE, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOWPOS, WM_ENTERSIZEMOVE,
+    WM_EXITSIZEMOVE, WM_MOUSEACTIVATE, WM_MOVING, WM_NCDESTROY, WM_SIZING, WM_SYSCOMMAND,
+    WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT,
+    WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSW, WS_CAPTION,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -141,6 +141,87 @@ static WINDOW_EMBED_STATES: OnceLock<Mutex<HashMap<isize, EmbedState>>> = OnceLo
 static NATIVE_INTERACTION_CFG: OnceLock<Mutex<NativeInteractionConfig>> = OnceLock::new();
 static APP_HANDLE_CELL: OnceLock<AppHandle> = OnceLock::new();
 static WIDGET_ACCENT_COLORS: OnceLock<Mutex<HashMap<String, (u8, u8, u8)>>> = OnceLock::new();
+static ACTIVE_POPOVER_HWNDS: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+
+fn popover_hwnds_lock() -> &'static Mutex<Vec<isize>> {
+    ACTIVE_POPOVER_HWNDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+#[cfg(target_os = "windows")]
+pub fn register_popover_hwnd(hwnd_key: isize) {
+    if hwnd_key == 0 {
+        return;
+    }
+    if let Ok(mut list) = popover_hwnds_lock().lock() {
+        if !list.contains(&hwnd_key) {
+            list.push(hwnd_key);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn register_popover_hwnd(_hwnd_key: isize) {}
+
+#[cfg(target_os = "windows")]
+pub fn unregister_popover_hwnd(hwnd_key: isize) {
+    if hwnd_key == 0 {
+        return;
+    }
+    if let Ok(mut list) = popover_hwnds_lock().lock() {
+        list.retain(|&k| k != hwnd_key);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn unregister_popover_hwnd(_hwnd_key: isize) {}
+
+#[cfg(target_os = "windows")]
+unsafe fn lowest_visible_topmost_popover_hwnd() -> Option<HWND> {
+    let keys: Vec<isize> = popover_hwnds_lock()
+        .lock()
+        .ok()
+        .map(|list| list.clone())
+        .unwrap_or_default();
+    if keys.is_empty() {
+        return None;
+    }
+    let visible: Vec<isize> = keys
+        .into_iter()
+        .filter(|&k| {
+            let h = HWND(k as *mut c_void);
+            IsWindow(h).as_bool()
+                && IsWindowVisible(h).as_bool()
+                && (GetWindowLongPtrW(h, GWL_EXSTYLE) & (WS_EX_TOPMOST.0 as isize)) != 0
+        })
+        .collect();
+    if visible.is_empty() {
+        return None;
+    }
+    if visible.len() == 1 {
+        return Some(HWND(visible[0] as *mut c_void));
+    }
+
+    let mut lowest: Option<HWND> = None;
+    let Ok(mut cur) = GetTopWindow(None) else {
+        return Some(HWND(visible[0] as *mut c_void));
+    };
+    for _ in 0..64 {
+        if cur.0.is_null() {
+            break;
+        }
+        if (GetWindowLongPtrW(cur, GWL_EXSTYLE) & (WS_EX_TOPMOST.0 as isize)) == 0 {
+            break;
+        }
+        if visible.contains(&(cur.0 as isize)) {
+            lowest = Some(cur);
+        }
+        match GetWindow(cur, GW_HWNDNEXT) {
+            Ok(next) if !next.0.is_null() && next != cur => cur = next,
+            _ => break,
+        }
+    }
+    lowest.or_else(|| Some(HWND(visible[0] as *mut c_void)))
+}
 
 fn accent_color_map() -> &'static Mutex<HashMap<String, (u8, u8, u8)>> {
     WIDGET_ACCENT_COLORS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -429,37 +510,43 @@ pub fn get_window_monitor_work_area_logical(
 }
 
 #[cfg(target_os = "windows")]
+unsafe fn enforce_popover_window_styles(hwnd: HWND) {
+    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    let new_ex_style =
+        (ex_style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
+    if new_ex_style != ex_style {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex_style);
+    }
+    let disable_transitions = BOOL(1);
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        &disable_transitions as *const _ as *const c_void,
+        std::mem::size_of::<BOOL>() as u32,
+    );
+    let no_round = DWMWCP_DONOTROUND;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &no_round as *const _ as *const c_void,
+        std::mem::size_of_val(&no_round) as u32,
+    );
+    let border_none: u32 = DWMWA_COLOR_NONE;
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_BORDER_COLOR,
+        &border_none as *const _ as *const c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+}
+
+#[cfg(target_os = "windows")]
 pub fn configure_popover_window_on_main_thread(window: &WebviewWindow) {
     let win_c = window.clone();
     let _ = window.run_on_main_thread(move || unsafe {
         if let Ok(hwnd) = raw_hwnd_from_window(&win_c) {
-            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let new_ex_style =
-                (ex_style | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
-            if new_ex_style != ex_style {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex_style);
-            }
-            let disable_transitions = BOOL(1);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_TRANSITIONS_FORCEDISABLED,
-                &disable_transitions as *const _ as *const c_void,
-                std::mem::size_of::<BOOL>() as u32,
-            );
-            let no_round = DWMWCP_DONOTROUND;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &no_round as *const _ as *const c_void,
-                std::mem::size_of_val(&no_round) as u32,
-            );
-            let border_none: u32 = DWMWA_COLOR_NONE;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_BORDER_COLOR,
-                &border_none as *const _ as *const c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
+            enforce_popover_window_styles(hwnd);
+            register_popover_hwnd(hwnd.0 as isize);
         }
     });
 }
@@ -494,9 +581,26 @@ pub fn set_popover_bounds_atomic_on_main_thread(
                     let _ = SetWindowPos(hwnd, HWND_TOPMOST, px, py, pw, ph, SWP_NOACTIVATE);
                 }
             }
+            enforce_popover_window_styles(hwnd);
+            register_popover_hwnd(hwnd.0 as isize);
             if show_and_focus {
                 let _ = win_c.show();
                 let _ = win_c.set_focus();
+                let win_post = win_c.clone();
+                let _ = win_c.run_on_main_thread(move || {
+                    if let Ok(hwnd_post) = raw_hwnd_from_window(&win_post) {
+                        enforce_popover_window_styles(hwnd_post);
+                        let _ = SetWindowPos(
+                            hwnd_post,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                });
             }
         }
     });
@@ -519,6 +623,74 @@ pub fn set_popover_bounds_atomic_on_main_thread(
         let _ = window.set_focus();
     }
 }
+
+#[cfg(target_os = "windows")]
+pub fn show_popover_window_on_main_thread(window: &WebviewWindow, focus: bool) {
+    let win_c = window.clone();
+    let _ = window.run_on_main_thread(move || unsafe {
+        if let Ok(hwnd) = raw_hwnd_from_window(&win_c) {
+            register_popover_hwnd(hwnd.0 as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = win_c.show();
+            if focus {
+                let _ = win_c.set_focus();
+            }
+            let win_post = win_c.clone();
+            let _ = win_c.run_on_main_thread(move || {
+                if let Ok(hwnd_post) = raw_hwnd_from_window(&win_post) {
+                    enforce_popover_window_styles(hwnd_post);
+                    let _ = SetWindowPos(
+                        hwnd_post,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            });
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn show_popover_window_on_main_thread(window: &WebviewWindow, focus: bool) {
+    let _ = window.show();
+    if focus {
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn raise_popover_topmost_on_main_thread(window: &WebviewWindow) {
+    let win_c = window.clone();
+    let _ = window.run_on_main_thread(move || unsafe {
+        if let Ok(hwnd) = raw_hwnd_from_window(&win_c) {
+            register_popover_hwnd(hwnd.0 as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn raise_popover_topmost_on_main_thread(_window: &WebviewWindow) {}
 
 #[cfg(target_os = "windows")]
 pub fn native_start_move_drag(window: &WebviewWindow) -> Result<(), String> {
@@ -772,9 +944,12 @@ pub fn find_shelldll_defview() -> Option<HWND> {
 
 #[cfg(target_os = "windows")]
 unsafe fn promote_hwnd_topmost(hwnd: HWND) {
+    let insert_after = lowest_visible_topmost_popover_hwnd()
+        .filter(|&p| p != hwnd)
+        .unwrap_or(HWND_TOPMOST);
     let _ = SetWindowPos(
         hwnd,
-        HWND_TOPMOST,
+        insert_after,
         0,
         0,
         0,
@@ -786,7 +961,7 @@ unsafe fn promote_hwnd_topmost(hwnd: HWND) {
         SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
         let _ = SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            insert_after,
             0,
             0,
             0,
@@ -1450,6 +1625,12 @@ unsafe extern "system" fn desktop_subclass_proc(
                     }
                     if pinned && !dock_popped_topmost {
                         wp.hwndInsertAfter = HWND_BOTTOM;
+                    } else if dock_popped_topmost && (wp.flags & SWP_NOZORDER).0 == 0 {
+                        if let Some(popover_hwnd) = lowest_visible_topmost_popover_hwnd() {
+                            if popover_hwnd != hwnd {
+                                wp.hwndInsertAfter = popover_hwnd;
+                            }
+                        }
                     }
                 }
             }
@@ -4057,5 +4238,30 @@ mod tests {
         let (dx, dy) = compute_group_collapse_delta(DockEdge::Right, mon, group, 0, false);
         assert_eq!(dy, 0);
         assert_eq!(group.0 + dx, mon.2);
+    }
+
+    #[test]
+    fn popover_hwnd_registry_dedupes_and_unregisters() {
+        let k1: isize = 0x1234_5678;
+        let k2: isize = 0x2345_6789;
+        super::unregister_popover_hwnd(k1);
+        super::unregister_popover_hwnd(k2);
+        super::register_popover_hwnd(0);
+        super::register_popover_hwnd(k1);
+        super::register_popover_hwnd(k1);
+        super::register_popover_hwnd(k2);
+        {
+            let guard = super::popover_hwnds_lock().lock().unwrap();
+            assert_eq!(guard.iter().filter(|&&k| k == k1).count(), 1);
+            assert_eq!(guard.iter().filter(|&&k| k == k2).count(), 1);
+            assert!(!guard.contains(&0));
+        }
+        super::unregister_popover_hwnd(k1);
+        {
+            let guard = super::popover_hwnds_lock().lock().unwrap();
+            assert!(!guard.contains(&k1));
+            assert!(guard.contains(&k2));
+        }
+        super::unregister_popover_hwnd(k2);
     }
 }

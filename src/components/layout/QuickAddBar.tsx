@@ -131,7 +131,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
           }}
         />
 
-        {defaultProjectId && (
+        {defaultProjectId && !quickAddOpenDetails && (
           <button
             type="button"
             onClick={handleExpand}
@@ -148,14 +148,14 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
             ref={projectBtnRef}
             type="button"
             onClick={() => openAnchoredPopover(projectBtnRef.current, 'quickadd_project')}
-            className="ml-1 flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] hover:bg-white/15"
+            className="ml-1 flex shrink-0 items-center gap-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] opacity-80 transition hover:bg-white/20 hover:opacity-100"
             title={`默认创建到项目：${defaultProject.title}`}
           >
             <span
               className="h-2 w-2 rounded-full no-text-shadow"
               style={{ backgroundColor: dotColor }}
             />
-            <span className="max-w-[70px] truncate opacity-85">{defaultProject.title}</span>
+            <span className="max-w-[70px] truncate">{defaultProject.title}</span>
           </button>
         )}
       </div>

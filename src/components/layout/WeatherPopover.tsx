@@ -1,17 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import dayjs from 'dayjs';
 import { LocateFixed, MapPin, RefreshCw, X } from 'lucide-react';
 import { WeatherConfig, WeatherProviderId } from '../../types/widget';
 import {
   WEATHER_PROVIDER_PRESETS,
-  WeatherCity,
-  WeatherProvince,
-  fetchWeatherCitiesByProvince,
-  fetchWeatherProvinces,
   refreshWeather,
   renderWeatherIcon,
   useWeatherStore,
 } from '../../services/weatherService';
+import { CustomSelect } from '../common/CustomSelect';
+import { WeatherLocationSearch } from '../common/WeatherLocationSearch';
 
 interface WeatherPopoverProps {
   standaloneWindow?: boolean;
@@ -19,6 +17,8 @@ interface WeatherPopoverProps {
   className?: string;
   onUpdateConfig: (next: WeatherConfig) => void;
   onHideWidgetWeather?: () => void;
+  onSearchExpandChange?: (expanded: boolean, neededExtraBottom: number) => void;
+  searchDropdownReady?: boolean;
   onClose: () => void;
 }
 
@@ -30,50 +30,13 @@ export const WeatherPopover: React.FC<WeatherPopoverProps> = ({
   className = '',
   onUpdateConfig,
   onHideWidgetWeather,
+  onSearchExpandChange,
+  searchDropdownReady,
   onClose,
 }) => {
   const weather = useWeatherStore((s) => s.weather);
   const loading = useWeatherStore((s) => s.loading);
   const error = useWeatherStore((s) => s.error);
-  const provinces = useWeatherStore((s) => s.provinces);
-  const citiesMap = useWeatherStore((s) => s.citiesByProvince);
-
-  const [selectedProvince, setSelectedProvince] = useState(config.provinceCode || '');
-  const [cities, setCities] = useState<WeatherCity[]>([]);
-  const [citySearch, setCitySearch] = useState('');
-
-  useEffect(() => {
-    if (config.provinceCode) {
-      setSelectedProvince(config.provinceCode);
-    }
-  }, [config.provinceCode]);
-
-  useEffect(() => {
-    if (!config.autoLocate) {
-      fetchWeatherProvinces()
-        .then((list: WeatherProvince[]) => {
-          if (!selectedProvince && list.length > 0) {
-            setSelectedProvince(list[0].code);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [config.autoLocate, selectedProvince]);
-
-  useEffect(() => {
-    if (!config.autoLocate && selectedProvince) {
-      fetchWeatherCitiesByProvince(selectedProvince)
-        .then(setCities)
-        .catch(() => {});
-    }
-  }, [config.autoLocate, selectedProvince]);
-
-  const filteredCities = useMemo(() => {
-    const list = cities.length > 0 ? cities : citiesMap[selectedProvince] || [];
-    const q = citySearch.trim();
-    if (!q) return list;
-    return list.filter((c) => c.city.includes(q) || c.province.includes(q));
-  }, [cities, citiesMap, selectedProvince, citySearch]);
 
   const sevenDayForecasts = useMemo(() => {
     const raw = weather?.forecasts;
@@ -212,24 +175,22 @@ export const WeatherPopover: React.FC<WeatherPopoverProps> = ({
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="shrink-0 text-[11px] text-slate-300">数据源</span>
-          <select
-            value={config.provider || 'nmc'}
-            onChange={(e) => {
+          <CustomSelect
+            value={config.provider || 'tencent'}
+            options={WEATHER_PROVIDER_PRESETS.map((p) => ({
+              value: p.id,
+              label: p.name,
+            }))}
+            onChange={(val) => {
               const next: WeatherConfig = {
                 ...config,
-                provider: e.target.value as WeatherProviderId,
+                provider: val as WeatherProviderId,
               };
               onUpdateConfig(next);
               refreshWeather(next, true).catch(() => {});
             }}
-            className="flex-1 rounded border border-white/15 bg-slate-900/90 px-2 py-1 text-[11px] text-white outline-none"
-          >
-            {WEATHER_PROVIDER_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+            className="flex-1"
+          />
         </div>
 
         <div className="grid grid-cols-2 gap-1 rounded-lg bg-white/5 p-1">
@@ -265,53 +226,18 @@ export const WeatherPopover: React.FC<WeatherPopoverProps> = ({
         </div>
 
         {!config.autoLocate && (
-          <div className="space-y-1.5 rounded-lg border border-white/10 bg-white/5 p-2">
-            <div className="grid grid-cols-2 gap-1.5">
-              <select
-                value={selectedProvince}
-                onChange={(e) => setSelectedProvince(e.target.value)}
-                className="rounded border border-white/15 bg-slate-900/90 px-2 py-1 text-[11px] text-white outline-none"
-              >
-                <option value="">选择省/直辖市</option>
-                {provinces.map((p) => (
-                  <option key={p.code} value={p.code}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                value={citySearch}
-                onChange={(e) => setCitySearch(e.target.value)}
-                placeholder="筛选城市..."
-                className="rounded border border-white/15 bg-slate-900/80 px-2 py-1 text-[11px] text-white outline-none"
-              />
-            </div>
-
-            <select
-              value={config.stationCode}
-              onChange={(e) => {
-                const city = filteredCities.find((c) => c.code === e.target.value);
-                if (!city) return;
-                const next: WeatherConfig = {
-                  ...config,
-                  autoLocate: false,
-                  provinceCode: selectedProvince,
-                  stationCode: city.code,
-                  cityName: city.city,
-                };
+          <div className="rounded-lg border border-white/10 bg-white/5 p-2">
+            <WeatherLocationSearch
+              config={config}
+              inlineDropdown={false}
+              floatingPlacement="bottom-start"
+              onDropdownExpandChange={onSearchExpandChange}
+              dropdownReady={searchDropdownReady}
+              onSelect={(next) => {
                 onUpdateConfig(next);
                 refreshWeather(next, true).catch(() => {});
               }}
-              className="w-full rounded border border-white/15 bg-slate-900/90 px-2 py-1 text-[11px] text-white outline-none"
-            >
-              <option value="">请选择城市/区县</option>
-              {filteredCities.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.city}
-                </option>
-              ))}
-            </select>
+            />
           </div>
         )}
 

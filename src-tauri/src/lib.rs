@@ -24,8 +24,9 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Manager, RunEvent};
 use window_manager::{
     bind_snapped_widgets, clear_reminder_alerts, close_filter_popover, close_task_editor,
-    close_widget_window, commit_filter_popover_ready, create_new_widget, create_widget_window,
-    delete_custom_theme_preset, dismiss_reminder_alert, finalize_filter_popover_hide,
+    close_widget_window, commit_filter_popover_ready, commit_task_editor_ready, create_new_widget,
+    create_widget_window, delete_custom_theme_preset, dismiss_reminder_alert,
+    finalize_filter_popover_hide, finalize_reminder_popup_close, finalize_task_editor_hide,
     get_active_reminders, get_editor_context, get_filter_context, get_layout_state,
     get_settings_context, get_sync_leader, get_widget_dock_state, hide_widget_window,
     list_system_fonts, open_external_url, open_settings, open_settings_window, open_task_editor,
@@ -121,7 +122,10 @@ pub fn run() {
             app.manage(holiday_state);
 
             restore_all_widgets(handle);
+            window_manager::prewarm_aux_windows(handle.clone());
             desktop_embed::start_edge_dock_daemon(handle.clone());
+            #[cfg(target_os = "windows")]
+            let _ = reminder_daemon::ensure_windows_notification_registration(handle);
             reminder_daemon::start_reminder_daemon(handle.clone());
 
             let menu = build_tray_menu(handle)?;
@@ -226,6 +230,7 @@ pub fn run() {
             get_active_reminders,
             dismiss_reminder_alert,
             clear_reminder_alerts,
+            finalize_reminder_popup_close,
             snooze_reminder_alert,
             send_test_reminder,
             bind_snapped_widgets,
@@ -234,6 +239,8 @@ pub fn run() {
             start_widget_drag,
             start_widget_resize,
             open_task_editor,
+            commit_task_editor_ready,
+            finalize_task_editor_hide,
             get_editor_context,
             close_task_editor,
             toggle_filter_popover,

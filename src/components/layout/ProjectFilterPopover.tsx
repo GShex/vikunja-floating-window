@@ -4,6 +4,7 @@ import { Check, FolderKanban, RotateCcw, X } from 'lucide-react';
 import { VikunjaProject, normalizeHexColor } from '../../types/vikunja';
 import { ProjectColorSyncMode, TaskColorMode, WidgetInstanceConfig } from '../../types/widget';
 import { resolveProjectColor } from '../../utils/calendarGrid';
+import { CustomSelect } from '../common/CustomSelect';
 
 const PROJECT_COLOR_SWATCHES = [
   '#F4C2D7',
@@ -243,7 +244,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
     <div
       className={
         standaloneWindow
-          ? 'widget-glass-popover flex h-full w-full flex-col rounded-xl p-3 text-xs'
+          ? 'widget-glass-popover widget-glass-popover-standalone flex h-full w-full flex-col rounded-xl p-3 text-xs'
           : 'widget-glass-popover flex max-h-[82vh] w-64 flex-col rounded-xl p-3 text-xs'
       }
     >
@@ -504,23 +505,23 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
       <div className="mt-2 shrink-0 border-t border-white/10 pt-2">
         <div className="mb-2">
           <div className="mb-1 text-[11px] text-slate-400">默认创建到项目</div>
-          <select
-            value={widget.defaultCreateProjectId ?? ''}
-            onChange={(e) =>
+          <CustomSelect
+            value={widget.defaultCreateProjectId ? String(widget.defaultCreateProjectId) : ''}
+            options={[
+              { value: '', label: '自动选择' },
+              ...tree.map(({ project }) => ({
+                value: String(project.id),
+                label: project.title,
+              })),
+            ]}
+            onChange={(val) =>
               onUpdateWidget({
                 ...widget,
-                defaultCreateProjectId: e.target.value ? Number(e.target.value) : null,
+                defaultCreateProjectId: val ? Number(val) : null,
               })
             }
-            className="w-full rounded-md border border-white/15 bg-slate-900/90 px-2 py-1 text-[11px] text-slate-100 outline-none"
-          >
-            <option value="">自动选择</option>
-            {tree.map(({ project }) => (
-              <option key={project.id} value={project.id}>
-                {project.title}
-              </option>
-            ))}
-          </select>
+            className="w-full"
+          />
         </div>
 
         <div className="space-y-1.5">

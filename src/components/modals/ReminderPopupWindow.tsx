@@ -7,6 +7,8 @@ import { resolveProjectColor } from '../../utils/calendarGrid';
 
 interface ReminderPopupWindowProps {
   alerts: ReminderAlertPayload[];
+  closingSeq?: number | null;
+  onFinalizeClose?: (closeSeq: number) => void;
   notificationConfig: NotificationConfig;
   tasks: VikunjaTask[];
   projects: VikunjaProject[];
@@ -55,6 +57,8 @@ function playGentleChime(): void {
 
 export const ReminderPopupWindow: React.FC<ReminderPopupWindowProps> = ({
   alerts,
+  closingSeq = null,
+  onFinalizeClose,
   notificationConfig,
   tasks,
   projects,
@@ -68,15 +72,45 @@ export const ReminderPopupWindow: React.FC<ReminderPopupWindowProps> = ({
   onViewTask,
 }) => {
   const [hovered, setHovered] = useState(false);
+  const [entered, setEntered] = useState(false);
   const seenKeysRef = useRef<Set<string>>(new Set());
   const barRef = useRef<HTMLDivElement | null>(null);
   const remainingMsRef = useRef<number>(notificationConfig.autoDismissSec * 1000);
   const onClearAllRef = useRef(onClearAll);
+  const onFinalizeCloseRef = useRef(onFinalizeClose);
   const dismissTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     onClearAllRef.current = onClearAll;
   }, [onClearAll]);
+
+  useEffect(() => {
+    onFinalizeCloseRef.current = onFinalizeClose;
+  }, [onFinalizeClose]);
+
+  useEffect(() => {
+    if (closingSeq !== null) {
+      setEntered(false);
+      const timer = window.setTimeout(() => {
+        onFinalizeCloseRef.current?.(closingSeq);
+      }, 340);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (alerts.length === 0) {
+      return;
+    }
+
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => setEntered(true));
+    });
+    return () => {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [closingSeq, alerts.length]);
 
   const showProgressBar =
     notificationConfig.autoDismissSec > 0 &&
@@ -136,7 +170,7 @@ export const ReminderPopupWindow: React.FC<ReminderPopupWindowProps> = ({
       dismissTimerRef.current = null;
     }
     const totalMs = notificationConfig.autoDismissSec * 1000;
-    if (totalMs <= 0 || alerts.length === 0 || hovered) {
+    if (totalMs <= 0 || alerts.length === 0 || hovered || closingSeq !== null) {
       return;
     }
 
@@ -188,16 +222,32 @@ export const ReminderPopupWindow: React.FC<ReminderPopupWindowProps> = ({
         dismissTimerRef.current = null;
       }
     };
-  }, [notificationConfig.autoDismissSec, alerts.length, hovered]);
+  }, [notificationConfig.autoDismissSec, alerts.length, hovered, closingSeq]);
 
   const snoozeMins = Math.max(1, notificationConfig.defaultSnoozeMinutes || 10);
   const snoozeText = snoozeMins >= 60 ? `${snoozeMins / 60}小时` : `${snoozeMins}分`;
+  const isClosing = closingSeq !== null;
+  const popupPos = notificationConfig.popupPosition || 'bottom_right';
+  const hiddenMotionClass =
+    popupPos === 'top_right'
+      ? 'opacity-0 -translate-y-2.5 scale-[0.98]'
+      : popupPos === 'center'
+        ? 'opacity-0 scale-[0.95]'
+        : 'opacity-0 translate-y-2.5 scale-[0.98]';
+  const motionClass = entered && !isClosing
+    ? 'opacity-100 translate-y-0 scale-100'
+    : hiddenMotionClass;
+  const timingClass = isClosing
+    ? 'transition-[opacity,transform] duration-[320ms] ease-in pointer-events-none'
+    : 'transition-[opacity,transform] duration-[380ms] ease-out';
 
   return (
     <div
-      onMouseEnter={() => setHovered(true)}
+      onMouseEnter={() => {
+        if (!isClosing) setHovered(true);
+      }}
       onMouseLeave={() => setHovered(false)}
-      className="widget-glass-popover relative flex h-full w-full flex-col overflow-hidden rounded-xl text-xs text-slate-100 !shadow-none select-none"
+      className={`widget-glass-popover widget-glass-popover-standalone relative flex h-full w-full flex-col overflow-hidden rounded-xl text-xs text-slate-100 select-none will-change-[opacity,transform] ${timingClass} ${motionClass}`}
     >
       {/* 标题栏 */}
       <div

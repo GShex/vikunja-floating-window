@@ -1,5 +1,5 @@
 export type ViewMode = 'month' | 'week' | 'today';
-export type WeatherProviderId = 'nmc' | 'itboy' | 'meizu' | 'open_meteo';
+export type WeatherProviderId = 'tencent' | 'nmc' | 'itboy' | 'meizu' | 'open_meteo';
 export type TaskColorMode = 'project' | 'unified';
 export type ProjectColorSyncMode = 'one_way' | 'two_way';
 
@@ -66,15 +66,25 @@ export interface WeatherConfig {
   stationCode: string;
   provinceCode: string;
   cityName: string;
+  provinceName?: string;
+  parentCityName?: string;
+  districtShort?: string;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 export const DEFAULT_WEATHER_CONFIG: WeatherConfig = {
   enabled: true,
-  provider: 'nmc',
+  provider: 'tencent',
   autoLocate: true,
   stationCode: '',
   provinceCode: '',
   cityName: '',
+  provinceName: '',
+  parentCityName: '',
+  districtShort: '',
+  latitude: null,
+  longitude: null,
 };
 
 export type DockEdge = 'left' | 'right' | 'top' | 'bottom';
@@ -150,6 +160,7 @@ export interface GeneralConfig {
   monthWeekStartDay?: WeekStartDay;
   projectColorSyncMode?: ProjectColorSyncMode;
   showCommonFestivals?: boolean;
+  releaseIdleAuxWindows?: boolean;
   autoCheckUpdates?: boolean;
 }
 
@@ -171,6 +182,7 @@ export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
   monthWeekStartDay: 'monday',
   projectColorSyncMode: 'one_way',
   showCommonFestivals: false,
+  releaseIdleAuxWindows: false,
   autoCheckUpdates: true,
 };
 

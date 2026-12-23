@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { getChineseCalendarInfo } from '../../utils/chineseLunar';
+import { CustomSelect } from '../common/CustomSelect';
 
 dayjs.extend(isoWeek);
 
@@ -30,6 +31,8 @@ const MINI_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const TIME_PRESETS = ['09:00', '10:00', '12:00', '14:00', '18:00', '20:00', '22:00'];
 const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
 const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+const HOUR_OPTIONS = HOURS.map((h) => ({ value: h, label: `${h} 时` }));
+const MINUTE_OPTIONS = MINUTES.map((m) => ({ value: m, label: `${m} 分` }));
 
 interface MiniCalendarBodyProps {
   selectedDate: string;
@@ -253,7 +256,12 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
     whileElementsMounted: autoUpdate,
   });
 
-  const { getReferenceProps, getFloatingProps } = useInteractions([useDismiss(context)]);
+  const { getReferenceProps, getFloatingProps } = useInteractions([
+    useDismiss(context, {
+      outsidePress: (event) =>
+        !(event.target as HTMLElement | null)?.closest('[data-custom-select-menu="true"]'),
+    }),
+  ]);
 
   return (
     <>
@@ -347,7 +355,12 @@ export const TimePickerField: React.FC<TimePickerFieldProps> = ({
     whileElementsMounted: autoUpdate,
   });
 
-  const { getReferenceProps, getFloatingProps } = useInteractions([useDismiss(context)]);
+  const { getReferenceProps, getFloatingProps } = useInteractions([
+    useDismiss(context, {
+      outsidePress: (event) =>
+        !(event.target as HTMLElement | null)?.closest('[data-custom-select-menu="true"]'),
+    }),
+  ]);
 
   const [curHour, curMin] = useMemo(() => {
     if (!value || !value.includes(':')) return ['09', '00'];
@@ -528,7 +541,12 @@ export const DateTimePickerField: React.FC<DateTimePickerFieldProps> = ({
     whileElementsMounted: autoUpdate,
   });
 
-  const { getReferenceProps, getFloatingProps } = useInteractions([useDismiss(context)]);
+  const { getReferenceProps, getFloatingProps } = useInteractions([
+    useDismiss(context, {
+      outsidePress: (event) =>
+        !(event.target as HTMLElement | null)?.closest('[data-custom-select-menu="true"]'),
+    }),
+  ]);
 
   const handleConfirm = () => {
     const iso = dayjs(`${pickDate}T${pickHour}:${pickMinute}:00`).toISOString();
@@ -595,29 +613,23 @@ export const DateTimePickerField: React.FC<DateTimePickerFieldProps> = ({
 
                 <div className="flex items-center gap-1.5 text-[11px]">
                   <Clock className="h-3.5 w-3.5 shrink-0 accent-text" />
-                  <select
+                  <CustomSelect
+                    compact
                     value={pickHour}
-                    onChange={(e) => setPickHour(e.target.value)}
-                    className="flex-1 rounded border border-white/15 bg-slate-900/90 px-2 py-1 font-mono text-white outline-none"
-                  >
-                    {HOURS.map((h) => (
-                      <option key={h} value={h}>
-                        {h} 时
-                      </option>
-                    ))}
-                  </select>
+                    options={HOUR_OPTIONS}
+                    onChange={setPickHour}
+                    className="flex-1 font-mono"
+                    menuClassName="font-mono"
+                  />
                   <span>:</span>
-                  <select
+                  <CustomSelect
+                    compact
                     value={pickMinute}
-                    onChange={(e) => setPickMinute(e.target.value)}
-                    className="flex-1 rounded border border-white/15 bg-slate-900/90 px-2 py-1 font-mono text-white outline-none"
-                  >
-                    {MINUTES.map((m) => (
-                      <option key={m} value={m}>
-                        {m} 分
-                      </option>
-                    ))}
-                  </select>
+                    options={MINUTE_OPTIONS}
+                    onChange={setPickMinute}
+                    className="flex-1 font-mono"
+                    menuClassName="font-mono"
+                  />
                 </div>
               </div>
             </div>

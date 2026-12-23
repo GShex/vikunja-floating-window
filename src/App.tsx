@@ -159,6 +159,7 @@ interface EditorWindowPayload {
   anchorRightX: number;
   anchorLeftX: number;
   anchorY: number;
+  requestId?: number;
 }
 
 type FilterPopoverKind =
@@ -196,44 +197,125 @@ interface ShowToastEvent {
   message: string;
 }
 
+function measurePopoverContentHeight(el: HTMLElement | null): number | null {
+  if (!el) return null;
+  const raw = Math.max(el.offsetHeight, el.scrollHeight);
+  const h = Math.ceil(raw + 4);
+  return h >= 44 ? h : null;
+}
+
 const AutoSizingPopoverShell: React.FC<{
   resetKey: string;
   requestId: number;
   kind: FilterPopoverKind;
   active: boolean;
   contentRef: React.RefObject<HTMLDivElement | null>;
+  extraBottom?: number;
+  onExtraBottomApplied?: (appliedExtra: number, requestedExtra: number) => void;
   children: React.ReactNode;
-}> = ({ resetKey, requestId, kind, active, contentRef, children }) => {
+}> = ({
+  resetKey,
+  requestId,
+  kind,
+  active,
+  contentRef,
+  extraBottom = 0,
+  onExtraBottomApplied,
+  children,
+}) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [lockedCardHeight, setLockedCardHeight] = useState<number | null>(null);
+  const onAppliedRef = useRef(onExtraBottomApplied);
+  onAppliedRef.current = onExtraBottomApplied;
+
+  useEffect(() => {
+    setLockedCardHeight(null);
+  }, [resetKey, active]);
+
+  useLayoutEffect(() => {
+    if (!active || extraBottom <= 0) return;
+    setLockedCardHeight((prev) => {
+      if (prev !== null) return prev;
+      return cardRef.current?.offsetHeight || measurePopoverContentHeight(contentRef.current);
+    });
+  }, [active, extraBottom, contentRef]);
+
   useEffect(() => {
     if (!active || requestId <= 0) return;
     const el = contentRef.current;
     if (!el) return;
+    let cancelled = false;
     let raf = 0;
+    let settleRaf = 0;
     const report = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height + 2);
-      if (h >= 44) {
-        invoke('resize_filter_popover', { requestId, kind, height: h }).catch(() => {});
+      const h = measurePopoverContentHeight(el);
+      if (h !== null) {
+        if (extraBottom > 0) {
+          setLockedCardHeight((prev) =>
+            prev !== null && Math.abs(h - prev) <= 1 ? prev : h,
+          );
+        }
+        invoke<number>('resize_filter_popover', {
+          requestId,
+          kind,
+          height: h,
+          extraBottom,
+        })
+          .then((applied) => {
+            if (cancelled) return;
+            if (settleRaf) window.cancelAnimationFrame(settleRaf);
+            settleRaf = window.requestAnimationFrame(() => {
+              if (cancelled) return;
+              if (extraBottom <= 0) {
+                setLockedCardHeight(null);
+              }
+              onAppliedRef.current?.(typeof applied === 'number' ? applied : 0, extraBottom);
+            });
+          })
+          .catch(() => {
+            if (cancelled) return;
+            if (extraBottom <= 0) {
+              setLockedCardHeight(null);
+            }
+            onAppliedRef.current?.(0, extraBottom);
+          });
       }
     };
+    report();
     const ro = new ResizeObserver(() => {
       if (raf) window.cancelAnimationFrame(raf);
       raf = window.requestAnimationFrame(report);
     });
     ro.observe(el);
     return () => {
+      cancelled = true;
       if (raf) window.cancelAnimationFrame(raf);
+      if (settleRaf) window.cancelAnimationFrame(settleRaf);
       ro.disconnect();
     };
-  }, [resetKey, requestId, kind, active, contentRef]);
+  }, [resetKey, requestId, kind, active, extraBottom, contentRef]);
 
   return (
-    <div className="widget-glass-popover widget-scroll-hairline h-full w-full overflow-y-auto rounded-xl">
-      <div ref={contentRef}>{children}</div>
+    <div className="h-full w-full">
+      <div
+        ref={cardRef}
+        style={
+          lockedCardHeight !== null
+            ? { height: `${lockedCardHeight}px`, maxHeight: '100%' }
+            : undefined
+        }
+        className={`widget-glass-popover widget-glass-popover-standalone widget-scroll-hairline w-full overflow-y-auto rounded-xl ${
+          lockedCardHeight !== null ? '' : 'h-full'
+        }`}
+      >
+        <div ref={contentRef}>{children}</div>
+      </div>
     </div>
   );
 };
 
-type FilterPhase = 'hidden' | 'preparing' | 'visible';
+type FilterPhase = 'hidden' | 'preparing' | 'visible' | 'closing';
+type EditorPhase = 'hidden' | 'preparing' | 'visible' | 'closing';
 
 interface FilterPopoverWindowProps {
   filterContext: FilterWindowPayload | null;
@@ -279,14 +361,26 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
   onUpdateWidget,
 }) => {
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const [weatherExtraBottom, setWeatherExtraBottom] = useState(0);
+  const [weatherDropdownReady, setWeatherDropdownReady] = useState(false);
   const filterTargetWidget =
     widgets.find((w) => w.id === filterContext?.sourceWidgetId) || widgets[0] || null;
   const kind: FilterPopoverKind = filterContext?.kind || 'filter';
   const requestId = filterContext?.requestId ?? 0;
   const boundsPrepared = Boolean(filterContext?.boundsPrepared);
 
+  useEffect(() => {
+    if (kind !== 'weather' || phase === 'hidden') {
+      setWeatherExtraBottom(0);
+      setWeatherDropdownReady(false);
+    } else {
+      setWeatherExtraBottom(0);
+      setWeatherDropdownReady(false);
+    }
+  }, [requestId, kind, phase === 'hidden']);
+
   useLayoutEffect(() => {
-    if (phase === 'hidden' || !filterTargetWidget || requestId <= 0) {
+    if (phase !== 'preparing' || !filterTargetWidget || requestId <= 0) {
       return;
     }
     let cancelled = false;
@@ -299,12 +393,18 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
         raf1 = window.requestAnimationFrame(() => resolve());
       });
 
+    const scheduleReveal = () => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        raf3 = window.requestAnimationFrame(() => {
+          if (!cancelled) onPhaseChange('visible');
+        });
+      });
+    };
+
     const measureHeight = (): number | null => {
       if (kind === 'filter') return null;
-      const el = contentRef.current;
-      if (!el) return null;
-      const h = Math.ceil(el.getBoundingClientRect().height + 2);
-      return h >= 44 ? h : null;
+      return measurePopoverContentHeight(contentRef.current);
     };
 
     if (boundsPrepared) {
@@ -313,18 +413,11 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
         requestId,
         height: measured,
       })
-        .then((resized) => {
-          if (cancelled) return;
-          if (resized) {
-            raf2 = window.requestAnimationFrame(() => {
-              if (!cancelled) onPhaseChange('visible');
-            });
-          } else {
-            onPhaseChange('visible');
-          }
+        .then(() => {
+          if (!cancelled) scheduleReveal();
         })
         .catch(() => {
-          if (!cancelled) onPhaseChange('visible');
+          if (!cancelled) scheduleReveal();
         });
     } else {
       (async () => {
@@ -337,19 +430,12 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
         });
         if (cancelled) return;
         const measured = measureHeight();
-        const resized = await invoke<boolean>('commit_filter_popover_ready', {
+        await invoke<boolean>('commit_filter_popover_ready', {
           requestId,
           height: measured,
         }).catch(() => false);
         if (cancelled) return;
-        if (resized) {
-          await new Promise<void>((resolve) => {
-            raf3 = window.requestAnimationFrame(() => resolve());
-          });
-        }
-        if (!cancelled) {
-          onPhaseChange('visible');
-        }
+        scheduleReveal();
       })();
     }
 
@@ -359,7 +445,7 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
       if (raf2) window.cancelAnimationFrame(raf2);
       if (raf3) window.cancelAnimationFrame(raf3);
     };
-  }, [requestId, kind, boundsPrepared, Boolean(filterTargetWidget), phase === 'hidden']);
+  }, [requestId, kind, boundsPrepared, Boolean(filterTargetWidget), phase === 'preparing']);
 
   if (phase === 'hidden' || !filterContext || !filterTargetWidget) {
     return <div className="h-full w-full p-0" />;
@@ -425,6 +511,10 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
         kind={kind}
         active={phase === 'visible'}
         contentRef={contentRef}
+        extraBottom={weatherExtraBottom}
+        onExtraBottomApplied={(_applied, requested) => {
+          setWeatherDropdownReady(requested > 0);
+        }}
       >
         <WeatherPopover
           standaloneWindow
@@ -433,6 +523,16 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
           onHideWidgetWeather={() => {
             onUpdateWidget({ ...filterTargetWidget, showWeather: false });
           }}
+          onSearchExpandChange={(expanded, neededExtra) => {
+            if (!expanded) {
+              setWeatherDropdownReady(false);
+              setWeatherExtraBottom(0);
+            } else {
+              setWeatherDropdownReady(false);
+              setWeatherExtraBottom(neededExtra);
+            }
+          }}
+          searchDropdownReady={weatherDropdownReady}
           onClose={closePopover}
         />
       </AutoSizingPopoverShell>
@@ -642,21 +742,21 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
     );
   }
 
-  return (
-    <div
-      className={`h-full w-full p-0 ${
-        phase === 'visible' ? 'opacity-100' : 'pointer-events-none opacity-0'
-      }`}
-    >
-      {content}
-    </div>
-  );
+  const wrapperClass =
+    phase === 'visible'
+      ? 'h-full w-full origin-center p-0 will-change-[opacity,transform] transition-[opacity,transform] duration-[175ms] ease-out opacity-100 scale-100'
+      : phase === 'closing'
+        ? 'pointer-events-none h-full w-full origin-center p-0 will-change-[opacity,transform] transition-[opacity,transform] duration-[140ms] ease-in opacity-0 scale-[0.97]'
+        : 'pointer-events-none h-full w-full origin-center p-0 transition-none opacity-0 scale-[0.97]';
+
+  return <div className={wrapperClass}>{content}</div>;
 };
 
 async function computeLogicalAnchor(el: HTMLElement): Promise<{
   anchorRightX: number;
   anchorLeftX: number;
   anchorY: number;
+  requestId?: number;
 }> {
   try {
     const win = getCurrentWindow();
@@ -709,10 +809,17 @@ export const App: React.FC = () => {
   const [settingsTargetWidgetId, setSettingsTargetWidgetId] = useState<string | null>(null);
   const [highlightProjectColorSyncSeq, setHighlightProjectColorSyncSeq] = useState(0);
   const [filterContext, setFilterContext] = useState<FilterWindowPayload | null>(null);
-  const [filterPhase, setFilterPhase] = useState<FilterPhase>('preparing');
+  const [filterPhase, setFilterPhase] = useState<FilterPhase>('hidden');
+  const [filterHideSeq, setFilterHideSeq] = useState<number | null>(null);
   const filterContextRef = useRef<FilterWindowPayload | null>(null);
   filterContextRef.current = filterContext;
+  const [editorPhase, setEditorPhase] = useState<EditorPhase>('hidden');
+  const [editorRequestId, setEditorRequestId] = useState(0);
+  const [editorHideSeq, setEditorHideSeq] = useState<number | null>(null);
+  const editorRequestIdRef = useRef(0);
+  editorRequestIdRef.current = editorRequestId;
   const [activeReminders, setActiveReminders] = useState<ReminderAlertPayload[]>([]);
+  const [reminderCloseSeq, setReminderCloseSeq] = useState<number | null>(null);
   const [dockState, setDockState] = useState<DockStatePayload>({
     widgetId: windowLabel,
     edge: null,
@@ -776,7 +883,7 @@ export const App: React.FC = () => {
     const isAuxPopoverWindow = isEditorWindow || isFilterWindow || isReminderWindow;
     const isWidgetWindow = !isSettingsWindow && !isAuxPopoverWindow;
 
-    initSyncBridge(windowLabel)
+    initSyncBridge(windowLabel, { isAuxWindow: isAuxPopoverWindow })
       .then((fn): Promise<[(() => void) | undefined, (() => void) | undefined, (() => void) | undefined]> => {
         cleanupSync = fn;
         if (isEditorWindow || isReminderWindow) {
@@ -833,6 +940,9 @@ export const App: React.FC = () => {
       invoke<EditorWindowPayload | null>('get_editor_context')
         .then((ctx) => {
           if (!ctx) return;
+          setEditorHideSeq(null);
+          setEditorRequestId(ctx.requestId || 0);
+          setEditorPhase('preparing');
           setEditorTarget({
             mode: ctx.mode,
             task: ctx.task || undefined,
@@ -849,6 +959,7 @@ export const App: React.FC = () => {
       invoke<FilterWindowPayload | null>('get_filter_context')
         .then((ctx) => {
           if (ctx) {
+            setFilterHideSeq(null);
             setFilterPhase('preparing');
             setFilterContext(ctx);
           }
@@ -899,6 +1010,9 @@ export const App: React.FC = () => {
     const unlistenEditor = listen<EditorWindowPayload>('editor:open-target', (event) => {
       if (!isEditorWindow) return;
       const ctx = event.payload;
+      setEditorHideSeq(null);
+      setEditorRequestId(ctx.requestId || 0);
+      setEditorPhase('preparing');
       setEditorTarget({
         mode: ctx.mode,
         task: ctx.task || undefined,
@@ -908,19 +1022,29 @@ export const App: React.FC = () => {
         anchorEl: null,
       });
     });
+    const unlistenEditorHide = isEditorWindow
+      ? listen<number>('editor:begin-hide', (event) => {
+          setEditorHideSeq(event.payload);
+          setEditorPhase('closing');
+        })
+      : null;
+    const unlistenEditorForceShow = isEditorWindow
+      ? listen<number>('editor:force-show', (event) => {
+          if (editorRequestIdRef.current === event.payload) {
+            setEditorPhase('visible');
+          }
+        })
+      : null;
     const unlistenFilter = listen<FilterWindowPayload>('filter:open-target', (event) => {
       if (!isFilterWindow) return;
+      setFilterHideSeq(null);
       setFilterPhase('preparing');
       setFilterContext(event.payload);
     });
-    const unlistenFilterClear = isFilterWindow
-      ? listen<number>('filter:clear-for-hide', (event) => {
-          setFilterPhase('hidden');
-          setFilterContext(null);
-          const hideSeq = event.payload;
-          window.requestAnimationFrame(() => {
-            invoke('finalize_filter_popover_hide', { hideSeq }).catch(() => {});
-          });
+    const unlistenFilterBeginHide = isFilterWindow
+      ? listen<number>('filter:begin-hide', (event) => {
+          setFilterHideSeq(event.payload);
+          setFilterPhase('closing');
         })
       : null;
     const unlistenFilterForceShow = isFilterWindow
@@ -933,8 +1057,14 @@ export const App: React.FC = () => {
     const unlistenReminder = isReminderWindow
       ? listen<ReminderAlertPayload[]>('reminder:alerts-updated', (event) => {
           if (Array.isArray(event.payload)) {
+            setReminderCloseSeq(null);
             setActiveReminders(event.payload);
           }
+        })
+      : null;
+    const unlistenReminderClose = isReminderWindow
+      ? listen<number>('reminder:begin-close', (event) => {
+          setReminderCloseSeq(event.payload);
         })
       : null;
     const unlistenTab = listen<SettingsContextPayload | string>(
@@ -961,10 +1091,13 @@ export const App: React.FC = () => {
       unlistenPeriodAction?.then((fn) => fn());
       unlistenToastEvent?.then((fn) => fn());
       unlistenEditor.then((fn) => fn());
+      unlistenEditorHide?.then((fn) => fn());
+      unlistenEditorForceShow?.then((fn) => fn());
       unlistenFilter.then((fn) => fn());
-      unlistenFilterClear?.then((fn) => fn());
+      unlistenFilterBeginHide?.then((fn) => fn());
       unlistenFilterForceShow?.then((fn) => fn());
       unlistenReminder?.then((fn) => fn());
+      unlistenReminderClose?.then((fn) => fn());
       unlistenTab.then((fn) => fn());
     };
   }, [isSettingsWindow, isEditorWindow, isFilterWindow, isReminderWindow, windowLabel]);
@@ -1437,9 +1570,86 @@ export const App: React.FC = () => {
     showSyncToast(`已改期至 ${dayjs(targetDateKey).format('MM-DD')}`);
   };
 
+  useEffect(() => {
+    if (!isFilterWindow || filterPhase !== 'closing' || filterHideSeq === null) {
+      return;
+    }
+    const hideSeq = filterHideSeq;
+    let rafId = 0;
+    const timer = window.setTimeout(() => {
+      setFilterPhase('hidden');
+      setFilterContext(null);
+      setFilterHideSeq(null);
+      rafId = window.requestAnimationFrame(() => {
+        invoke('finalize_filter_popover_hide', { hideSeq }).catch(() => {});
+      });
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isFilterWindow, filterPhase, filterHideSeq]);
+
+  useLayoutEffect(() => {
+    if (!isEditorWindow || editorPhase !== 'preparing' || !editorTarget) {
+      return;
+    }
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    const scheduleReveal = () => {
+      raf1 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        raf2 = window.requestAnimationFrame(() => {
+          if (!cancelled) setEditorPhase('visible');
+        });
+      });
+    };
+    invoke('commit_task_editor_ready', { requestId: editorRequestId })
+      .then(() => {
+        if (!cancelled) scheduleReveal();
+      })
+      .catch(() => {
+        if (!cancelled) scheduleReveal();
+      });
+    return () => {
+      cancelled = true;
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [isEditorWindow, editorPhase, editorRequestId, Boolean(editorTarget)]);
+
+  useEffect(() => {
+    if (!isEditorWindow || editorPhase !== 'closing' || editorHideSeq === null) {
+      return;
+    }
+    const hideSeq = editorHideSeq;
+    let rafId = 0;
+    const timer = window.setTimeout(() => {
+      setEditorPhase('hidden');
+      setEditorHideSeq(null);
+      rafId = window.requestAnimationFrame(() => {
+        invoke('finalize_task_editor_hide', { hideSeq }).catch(() => {});
+      });
+    }, 155);
+    return () => {
+      window.clearTimeout(timer);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isEditorWindow, editorPhase, editorHideSeq]);
+
   if (isEditorWindow) {
+    if (editorPhase === 'hidden' || !editorTarget) {
+      return <div className="h-full w-full p-0" />;
+    }
+    const editorMotionClass =
+      editorPhase === 'visible'
+        ? 'h-full w-full origin-center p-0 will-change-[opacity,transform] transition-[opacity,transform] duration-[180ms] ease-out opacity-100 scale-100'
+        : editorPhase === 'closing'
+          ? 'pointer-events-none h-full w-full origin-center p-0 will-change-[opacity,transform] transition-[opacity,transform] duration-[145ms] ease-in opacity-0 scale-[0.97]'
+          : 'pointer-events-none h-full w-full origin-center p-0 transition-none opacity-0 scale-[0.97]';
     return (
-      <div className="h-full w-full p-0">
+      <div className={editorMotionClass}>
         <TaskPopoverEditor
           standaloneWindow
           target={editorTarget}
@@ -1518,6 +1728,10 @@ export const App: React.FC = () => {
       <div className="h-full w-full p-0">
         <ReminderPopupWindow
           alerts={activeReminders}
+          closingSeq={reminderCloseSeq}
+          onFinalizeClose={(closeSeq) => {
+            invoke('finalize_reminder_popup_close', { closeSeq }).catch(() => {});
+          }}
           notificationConfig={notificationConfig}
           tasks={snapshot.tasks}
           projects={snapshot.projects}

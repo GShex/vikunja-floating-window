@@ -707,11 +707,36 @@ async function refreshServerVersionOnStartup(): Promise<void> {
   }
 }
 
-export async function initSyncBridge(windowLabel: string): Promise<() => void> {
+export async function initSyncBridge(
+  windowLabel: string,
+  options?: { isAuxWindow?: boolean },
+): Promise<() => void> {
   if (initializedForWindow === windowLabel) {
     return () => {};
   }
   initializedForWindow = windowLabel;
+
+  if (options?.isAuxWindow) {
+    const snap = await invoke<VikunjaSnapshot>('get_vikunja_snapshot');
+    useSyncStore.getState().setSnapshot(snap);
+
+    const unlistenSnap = await listen<VikunjaSnapshot>('vikunja:snapshot-updated', (e) => {
+      useSyncStore.getState().setSnapshot(e.payload);
+    });
+    const unlistenAuth = await listen<VikunjaAuthMeta>('vikunja:auth-updated', (e) => {
+      useSyncStore.getState().setAuthMeta(e.payload);
+    });
+    const unlistenAuthMeta = await listen<VikunjaAuthMeta>('vikunja:auth-meta-updated', (e) => {
+      useSyncStore.getState().setAuthMeta(e.payload);
+    });
+
+    return () => {
+      unlistenSnap();
+      unlistenAuth();
+      unlistenAuthMeta();
+      initializedForWindow = null;
+    };
+  }
 
   const [snap, creds, leader] = await Promise.all([
     invoke<VikunjaSnapshot>('get_vikunja_snapshot'),

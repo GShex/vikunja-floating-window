@@ -35,6 +35,7 @@ import {
   parseVikunjaDate,
 } from '../../types/vikunja';
 import { createNewVikunjaLabel } from '../../services/syncEngine';
+import { CustomSelect } from '../common/CustomSelect';
 import {
   DatePickerField,
   DateTimePickerField,
@@ -500,7 +501,7 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
       {...(standaloneWindow ? {} : getFloatingProps())}
       className={
         standaloneWindow
-          ? 'widget-glass-popover relative flex h-full w-full flex-col overflow-hidden rounded-xl text-xs'
+          ? 'widget-glass-popover widget-glass-popover-standalone relative flex h-full w-full flex-col overflow-hidden rounded-xl text-xs'
           : 'widget-glass-popover relative z-50 flex flex-col overflow-hidden rounded-xl text-xs'
       }
     >
@@ -596,17 +597,15 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
           {/* 所属 Project */}
           <div className="flex items-center gap-2">
             <span className="w-14 shrink-0 text-[11px] text-slate-400">所属项目</span>
-            <select
-              value={projectId}
-              onChange={(e) => setProjectId(Number(e.target.value))}
-              className="flex-1 rounded-md border border-white/15 bg-slate-900/90 px-2 py-1 text-[11px] text-white outline-none"
-            >
-              {activeProjects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title}
-                </option>
-              ))}
-            </select>
+            <CustomSelect
+              value={String(projectId)}
+              options={activeProjects.map((p) => ({
+                value: String(p.id),
+                label: p.title,
+              }))}
+              onChange={(val) => setProjectId(Number(val))}
+              className="flex-1"
+            />
           </div>
 
           {/* 到期时间 */}
@@ -774,18 +773,21 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
               <span className="flex items-center gap-1 text-[11px] text-slate-300">
                 <Repeat className="h-3.5 w-3.5 text-sky-300" /> 重复周期
               </span>
-              <select
+              <CustomSelect
+                compact
+                align="end"
                 value={repeatPreset}
-                onChange={(e) => setRepeatPreset(e.target.value)}
-                className="rounded border border-white/15 bg-slate-900/90 px-2 py-0.5 text-[11px] text-white outline-none"
-              >
-                <option value="none">不重复</option>
-                <option value="daily">每天</option>
-                <option value="weekly">每周</option>
-                <option value="monthly">每月同日</option>
-                <option value="yearly">每年</option>
-                <option value="custom">自定义间隔</option>
-              </select>
+                options={[
+                  { value: 'none', label: '不重复' },
+                  { value: 'daily', label: '每天' },
+                  { value: 'weekly', label: '每周' },
+                  { value: 'monthly', label: '每月同日' },
+                  { value: 'yearly', label: '每年' },
+                  { value: 'custom', label: '自定义间隔' },
+                ]}
+                onChange={setRepeatPreset}
+                className="w-28"
+              />
             </div>
             {repeatPreset === 'custom' && (
               <div className="flex items-center gap-1.5 text-[11px]">
@@ -799,17 +801,19 @@ export const TaskPopoverEditor: React.FC<TaskPopoverEditorProps> = ({
                   }
                   className="w-14 rounded border border-white/15 bg-slate-900/80 px-2 py-0.5 text-white"
                 />
-                <select
+                <CustomSelect
+                  compact
                   value={customRepeatUnit}
-                  onChange={(e) => setCustomRepeatUnit(e.target.value as RepeatUnit)}
-                  className="rounded border border-white/15 bg-slate-900/80 px-2 py-0.5 text-white"
-                >
-                  <option value="hour">小时</option>
-                  <option value="day">天</option>
-                  <option value="week">周</option>
-                  <option value="month">月 (30天)</option>
-                  <option value="year">年</option>
-                </select>
+                  options={[
+                    { value: 'hour', label: '小时' },
+                    { value: 'day', label: '天' },
+                    { value: 'week', label: '周' },
+                    { value: 'month', label: '月 (30天)' },
+                    { value: 'year', label: '年' },
+                  ]}
+                  onChange={(val) => setCustomRepeatUnit(val as RepeatUnit)}
+                  className="w-24"
+                />
               </div>
             )}
             {repeatPreset !== 'none' && repeatPreset !== 'monthly' && (

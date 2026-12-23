@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Check, ChevronDown, ChevronUp, RotateCcw, Search } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
 
 interface FontFamilySelectorProps {
   label: string;
@@ -53,6 +53,12 @@ export const FontFamilySelector: React.FC<FontFamilySelectorProps> = ({
   const [query, setQuery] = useState('');
 
   useEffect(() => {
+    if (open) {
+      setQuery('');
+    }
+  }, [open]);
+
+  useEffect(() => {
     if (!open || fonts.length > 0) return;
     setLoading(true);
     loadSystemFonts()
@@ -78,7 +84,7 @@ export const FontFamilySelector: React.FC<FontFamilySelectorProps> = ({
   }, [fonts, query]);
 
   const currentDisplay = value.trim() ? value.trim() : emptyLabel;
-  const trimmedQuery = query.trim();
+  const firstMatch = recommendedList[0] ?? filteredList[0];
 
   return (
     <div className="space-y-1.5 rounded-md border border-white/10 bg-white/5 p-2">
@@ -121,34 +127,31 @@ export const FontFamilySelector: React.FC<FontFamilySelectorProps> = ({
 
       {open && (
         <div className="space-y-1.5 border-t border-white/10 pt-2">
-          <div className="flex items-center gap-1.5">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && trimmedQuery) {
-                    e.preventDefault();
-                    onChange(trimmedQuery);
-                    setOpen(false);
-                  }
-                }}
-                placeholder="搜索或输入字体名称"
-                className="w-full rounded border border-white/15 bg-slate-900/80 py-1 pl-6 pr-2 text-[11px] text-white outline-none focus:border-white/40"
-              />
-            </div>
-            {trimmedQuery && (
+          <div className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && firstMatch) {
+                  e.preventDefault();
+                  onChange(firstMatch);
+                  setOpen(false);
+                }
+              }}
+              placeholder="搜索系统字体"
+              className="w-full rounded border border-white/15 bg-slate-900/80 py-1 pl-6 pr-6 text-[11px] text-white outline-none focus:border-white/40"
+            />
+            {query.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  onChange(trimmedQuery);
-                  setOpen(false);
-                }}
-                className="accent-solid-btn shrink-0 rounded px-2 py-1 text-[10.5px] font-semibold"
+                tabIndex={-1}
+                onClick={() => setQuery('')}
+                className="absolute right-1.5 rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
+                title="清空搜索"
               >
-                应用
+                <X className="h-3 w-3" />
               </button>
             )}
           </div>
@@ -228,7 +231,7 @@ export const FontFamilySelector: React.FC<FontFamilySelectorProps> = ({
 
             {!loading && recommendedList.length === 0 && filteredList.length === 0 && (
               <div className="px-2 py-1.5 text-[10.5px] text-slate-400">
-                无匹配系统字体，可按回车应用输入名称
+                无匹配的系统字体
               </div>
             )}
           </div>

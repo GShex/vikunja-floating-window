@@ -9,6 +9,7 @@ import {
   CalendarCheck2,
   CalendarDays,
   CloudSun,
+  Cpu,
   Download,
   ExternalLink,
   LayoutPanelTop,
@@ -36,12 +37,11 @@ import {
 } from '../../services/holidaySubscription';
 import {
   WEATHER_PROVIDER_PRESETS,
-  WeatherCity,
-  fetchWeatherCitiesByProvince,
-  fetchWeatherProvinces,
   refreshWeather,
   useWeatherStore,
 } from '../../services/weatherService';
+import { CustomSelect } from '../common/CustomSelect';
+import { WeatherLocationSearch } from '../common/WeatherLocationSearch';
 import { TimePickerField } from '../editor/DateTimePickerPopover';
 import { checkForUpdates, useUpdateStore } from '../../services/updateService';
 
@@ -142,9 +142,6 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
   const weather = useWeatherStore((s) => s.weather);
   const weatherLoading = useWeatherStore((s) => s.loading);
   const weatherError = useWeatherStore((s) => s.error);
-  const provinces = useWeatherStore((s) => s.provinces);
-  const [cities, setCities] = useState<WeatherCity[]>([]);
-  const [selectedProvince, setSelectedProvince] = useState(weatherConfig.provinceCode || '');
   const updateState = useUpdateStore();
 
   useEffect(() => {
@@ -154,32 +151,6 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
   useEffect(() => {
     setSubUrlDraft(holidayData.subscriptionUrl);
   }, [holidayData.subscriptionUrl]);
-
-  useEffect(() => {
-    if (weatherConfig.provinceCode) {
-      setSelectedProvince(weatherConfig.provinceCode);
-    }
-  }, [weatherConfig.provinceCode]);
-
-  useEffect(() => {
-    if (!weatherConfig.autoLocate && weatherConfig.enabled) {
-      fetchWeatherProvinces()
-        .then((list) => {
-          if (!selectedProvince && list.length > 0) {
-            setSelectedProvince(list[0].code);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [weatherConfig.autoLocate, weatherConfig.enabled, selectedProvince]);
-
-  useEffect(() => {
-    if (!weatherConfig.autoLocate && selectedProvince) {
-      fetchWeatherCitiesByProvince(selectedProvince)
-        .then(setCities)
-        .catch(() => {});
-    }
-  }, [weatherConfig.autoLocate, selectedProvince]);
 
   useEffect(() => {
     return () => {
@@ -699,24 +670,24 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
                 {dayCount > 0 ? `已缓存 ${dayCount} 天 (${yearRangeText})` : '离线模式'}
               </span>
             </div>
-            <select
+            <CustomSelect
               value={matchedPreset ? matchedPreset.id : 'custom'}
-              onChange={(e) => {
-                const found = HOLIDAY_SUBSCRIPTION_PRESETS.find((p) => p.id === e.target.value);
+              options={[
+                ...HOLIDAY_SUBSCRIPTION_PRESETS.map((p) => ({
+                  value: p.id,
+                  label: p.name,
+                })),
+                { value: 'custom', label: '自定义订阅链接' },
+              ]}
+              onChange={(val) => {
+                const found = HOLIDAY_SUBSCRIPTION_PRESETS.find((p) => p.id === val);
                 if (found) {
                   setSubUrlDraft(found.url);
                   refreshHolidaySubscription(found.url, holidayData.autoUpdate).catch(() => {});
                 }
               }}
-              className="w-full rounded-md border border-white/15 bg-slate-900/90 px-2 py-1.5 text-[11px] text-slate-100 outline-none"
-            >
-              {HOLIDAY_SUBSCRIPTION_PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-              <option value="custom">自定义订阅链接</option>
-            </select>
+              className="w-full py-1.5"
+            />
 
             <div className="flex items-center gap-1.5">
               <input
@@ -803,24 +774,22 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
             <div className="space-y-2 border-t border-white/10 pt-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="shrink-0 text-[11px] text-slate-300">数据源</span>
-                <select
-                  value={weatherConfig.provider || 'nmc'}
-                  onChange={(e) => {
+                <CustomSelect
+                  value={weatherConfig.provider || 'tencent'}
+                  options={WEATHER_PROVIDER_PRESETS.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                  }))}
+                  onChange={(val) => {
                     const next: WeatherConfig = {
                       ...weatherConfig,
-                      provider: e.target.value as WeatherProviderId,
+                      provider: val as WeatherProviderId,
                     };
                     onUpdateWeatherConfig(next);
                     refreshWeather(next, true).catch(() => {});
                   }}
-                  className="flex-1 rounded-md border border-white/15 bg-slate-900/90 px-2 py-1 text-[11px] text-slate-100 outline-none"
-                >
-                  {WEATHER_PROVIDER_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  className="flex-1"
+                />
               </div>
 
               <div className="flex items-center justify-between gap-2">
@@ -865,50 +834,21 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
               </div>
 
               {!weatherConfig.autoLocate && (
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={selectedProvince}
-                    onChange={(e) => setSelectedProvince(e.target.value)}
-                    className="rounded-md border border-white/15 bg-slate-900/90 px-2 py-1.5 text-[11px] text-white outline-none"
-                  >
-                    <option value="">选择省/直辖市</option>
-                    {provinces.map((p) => (
-                      <option key={p.code} value={p.code}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={weatherConfig.stationCode}
-                    onChange={(e) => {
-                      const found = cities.find((c) => c.code === e.target.value);
-                      if (!found) return;
-                      const next: WeatherConfig = {
-                        ...weatherConfig,
-                        autoLocate: false,
-                        provinceCode: selectedProvince,
-                        stationCode: found.code,
-                        cityName: found.city,
-                      };
-                      onUpdateWeatherConfig(next);
-                      refreshWeather(next, true).catch(() => {});
-                    }}
-                    className="rounded-md border border-white/15 bg-slate-900/90 px-2 py-1.5 text-[11px] text-white outline-none"
-                  >
-                    <option value="">选择城市/区县</option>
-                    {cities.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.city}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <WeatherLocationSearch
+                  config={weatherConfig}
+                  inlineDropdown
+                  listMaxHeightClass="max-h-52"
+                  onSelect={(next) => {
+                    onUpdateWeatherConfig(next);
+                    refreshWeather(next, true).catch(() => {});
+                  }}
+                />
               )}
 
               <div className="flex items-center justify-between text-[10.5px] text-slate-400">
                 <span>
                   {weather
-                    ? `${weather.province ? `${weather.province} · ` : ''}${weather.cityName} ${weather.liveTemp ?? '--'}°C ${weather.liveText}`
+                    ? `${weather.province && weather.province !== weather.cityName ? `${weather.province} · ` : ''}${weather.cityName} ${weather.liveTemp ?? '--'}°C ${weather.liveText}`
                     : '等待更新...'}
                 </span>
                 {weather?.updatedAt && (
@@ -1129,7 +1069,38 @@ export const GeneralSettingsModal: React.FC<GeneralSettingsModalProps> = ({
         </label>
       </div>
 
-      {/* 5. 应用更新（最底部） */}
+      {/* 5. 性能 */}
+      <div className="space-y-2.5 rounded-lg border border-white/10 bg-white/5 p-3">
+        <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">
+          <Cpu className="h-3.5 w-3.5 accent-text" />
+          性能
+        </div>
+
+        <label
+          className="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-white/10 bg-white/5 px-2.5 py-2"
+          title="开启后，弹窗与编辑框关闭闲置 30 秒会自动销毁释放内存，下次打开会重新加载；关闭时保持常驻预热，弹出更迅速"
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] text-slate-100">空闲时释放窗口内存</div>
+            <div className="mt-0.5 text-[10px] text-slate-400">
+              关闭弹窗闲置 30 秒后自动回收内存，下次首次打开会略有加载延迟
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={Boolean(generalConfig.releaseIdleAuxWindows)}
+            onChange={(e) =>
+              onUpdateGeneralConfig({
+                ...generalConfig,
+                releaseIdleAuxWindows: e.target.checked,
+              })
+            }
+            className="h-4 w-4 shrink-0 cursor-pointer"
+          />
+        </label>
+      </div>
+
+      {/* 6. 应用更新（最底部） */}
       <div className="space-y-2.5 rounded-lg border border-white/10 bg-white/5 p-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200">

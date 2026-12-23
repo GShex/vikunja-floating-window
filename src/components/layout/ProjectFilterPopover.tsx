@@ -154,7 +154,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
     if (widget.viewMode === 'today') {
       return [22, 64, Math.max(36, baseFont + 31)];
     }
-    return [12, 36, baseFont + 6];
+    return [12, 36, Math.max(12, baseFont + 4)];
   }, [widget.viewMode, taskFontSize]);
 
   const clampedSliderVal = Math.max(

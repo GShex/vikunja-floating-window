@@ -834,8 +834,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
           </div>
           <input
             type="range"
-            min={9}
-            max={18}
+            min={8}
+            max={20}
             step={1}
             value={localTheme.dateFontSize}
             onPointerDown={handleSliderPointerDown}
@@ -854,8 +854,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
           </div>
           <input
             type="range"
-            min={9}
-            max={16}
+            min={8}
+            max={20}
             step={1}
             value={localTheme.taskFontSize}
             onPointerDown={handleSliderPointerDown}

@@ -483,7 +483,7 @@ const FilterPopoverWindow: React.FC<FilterPopoverWindowProps> = ({
         widget={filterTargetWidget}
         weatherGlobalEnabled={weatherConfig.enabled}
         quickAddOpenDetails={Boolean(generalConfig.quickAddOpenDetails)}
-        taskFontSize={filterTheme.taskFontSize || 11}
+        taskFontSize={filterTheme.taskFontSize || 12}
         onUpdateProjectColors={(next) =>
           onUpdateScopedProjectColors(filterTargetWidget, filterColorMode, next)
         }
@@ -1121,7 +1121,7 @@ export const App: React.FC = () => {
         : `${(16 * scale).toFixed(2)}px`;
     root.style.setProperty('--widget-font-scale', String(scale));
     root.style.setProperty('--widget-date-font-size', `${effectiveTheme.dateFontSize || 12}px`);
-    root.style.setProperty('--widget-task-font-size', `${effectiveTheme.taskFontSize || 11}px`);
+    root.style.setProperty('--widget-task-font-size', `${effectiveTheme.taskFontSize || 12}px`);
     const calendarFontCss = buildFontFamilyCss(effectiveTheme.calendarFontFamily);
     const taskFontCss = (effectiveTheme.taskFontFamily || '').trim()
       ? buildFontFamilyCss(effectiveTheme.taskFontFamily)
@@ -2166,7 +2166,7 @@ export const App: React.FC = () => {
 
         <DragOverlay>
           {draggingTask && (() => {
-            const dragFontSize = effectiveTheme.taskFontSize || 11;
+            const dragFontSize = effectiveTheme.taskFontSize || 12;
             const { bg, textColor, textShadow } = resolveTaskBarStyle(
               resolveTaskColor(
                 draggingTask,

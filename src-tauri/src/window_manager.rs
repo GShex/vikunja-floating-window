@@ -138,7 +138,7 @@ fn default_date_font_size() -> u8 {
 }
 
 fn default_task_font_size() -> u8 {
-    11
+    12
 }
 
 fn default_task_color() -> String {

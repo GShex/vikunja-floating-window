@@ -121,7 +121,7 @@ export const DayTasksPopover: React.FC<DayTasksPopoverProps> = ({
   }
 
   const defaultTaskColor = theme.defaultTaskColor || theme.accentColor;
-  const taskFontSize = theme.taskFontSize || 11;
+  const taskFontSize = theme.taskFontSize || 12;
   const optical = getTaskFontOpticalStyle(taskFontSize);
 
   return (

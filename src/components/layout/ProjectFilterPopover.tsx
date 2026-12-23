@@ -81,7 +81,7 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
   widget,
   weatherGlobalEnabled = true,
   quickAddOpenDetails = false,
-  taskFontSize = 11,
+  taskFontSize = 12,
   onUpdateProjectColors,
   onUpdateServerProjectColor,
   onToggleQuickAddOpenDetails,
@@ -147,14 +147,14 @@ export const ProjectFilterPopover: React.FC<ProjectFilterPopoverProps> = ({
   }, []);
 
   const [minH, maxH, autoHeight] = useMemo(() => {
-    const baseFont = taskFontSize || 11;
+    const baseFont = taskFontSize || 12;
     if (widget.viewMode === 'week') {
       return [14, 60, 33];
     }
     if (widget.viewMode === 'today') {
       return [22, 64, Math.max(36, baseFont + 31)];
     }
-    return [12, 36, Math.max(12, baseFont + 4)];
+    return [12, 36, Math.max(12, baseFont + 3)];
   }, [widget.viewMode, taskFontSize]);
 
   const clampedSliderVal = Math.max(

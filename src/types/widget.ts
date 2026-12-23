@@ -224,7 +224,7 @@ export const DEFAULT_THEME: WidgetThemeConfig = {
   fontScale: 100,
   blurIntensity: 0,
   dateFontSize: 12,
-  taskFontSize: 11,
+  taskFontSize: 12,
   defaultTaskColor: '#F4C2D7',
   taskColorMode: 'project',
   restBadgeColor: '#F8FAFC',

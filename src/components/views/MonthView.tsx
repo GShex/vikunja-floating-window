@@ -624,9 +624,9 @@ export const MonthView: React.FC<MonthViewProps> = ({
   const totalGridDays = numWeeks * 7;
 
   const dateFontSize = theme.dateFontSize || 12;
-  const taskFontSize = theme.taskFontSize || 11;
+  const taskFontSize = theme.taskFontSize || 12;
   const headerHeight = dateFontSize + 7;
-  const autoBarHeight = Math.max(12, taskFontSize + 4);
+  const autoBarHeight = Math.max(12, taskFontSize + 3);
   const gap = 2;
   const spanTopBase = 4 + headerHeight + 2;
   const rowHeight = gridInnerHeight > 0 ? gridInnerHeight / numWeeks : 0;

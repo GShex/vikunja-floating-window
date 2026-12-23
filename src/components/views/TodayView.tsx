@@ -141,7 +141,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
       projectColors,
       theme.taskColorMode || 'project',
     );
-    const taskFontSize = theme.taskFontSize || 11;
+    const taskFontSize = theme.taskFontSize || 12;
     const { bg, textColor, textShadow } = resolveTaskBarStyle(
       color,
       theme.taskBarOpacity,

@@ -781,7 +781,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               commitImmediate({
                 fontScale: 100,
                 dateFontSize: 12,
-                taskFontSize: 11,
+                taskFontSize: 12,
                 calendarFontFamily: '',
                 taskFontFamily: '',
               })
